@@ -9,7 +9,8 @@
 # at one dated snapshot of snapshot.debian.org): fetched from that snapshot, so the bytes never change, and checked.
 # They are unpacked without root, by ar and tar: no maintainer scripts, nothing of the root's run (the build machine
 # need not be x86-64). Kept of them: the shared libraries (less those only tools and debuggers load), the loader and
-# merged-/usr's links to it, the C.UTF-8 locale, and each package's copyright file. Made here: /etc/ld.so.cache
+# merged-/usr's links to it, the C.UTF-8 locale, the time zones (tzdata's /usr/share/zoneinfo: its zone files only,
+# for a TZ naming a zone; a POSIX rule in TZ, as OSSys sets it, needs none), and each package's copyright file. Made here: /etc/ld.so.cache
 # (tools/ldcache.ts, as ldconfig would make it), OpenSSL's certificate paths as links to OSSys's own bundle, and
 # usr/share/doc/PACKAGES, which names every package, its version and the exact Debian source it was built from.
 # Links are made relative, so that each stays inside the root (an absolute one would lead into OSSys's own tree),
@@ -35,7 +36,7 @@ unwanted='^(libBrokenLocale|libc_malloc_debug|libmemusage|libpcprofile|libthread
   echo "(snapshot.debian.org keeps every file Debian ever published, at a fixed address). Each line: the package, its"
   echo "version, and its source package with the address of the exact source it was built from (the .dsc, beside the"
   echo "source archives it names). Each package's licence is in usr/share/doc/<package>/copyright. Only part of each"
-  echo "package is here (its shared libraries, and the C.UTF-8 locale of libc-bin), unchanged."
+  echo "package is here (its shared libraries, the C.UTF-8 locale of libc-bin, tzdata's zone files), unchanged."
   echo
 } > "$work/PACKAGES"
 
@@ -58,6 +59,12 @@ while read -r name version deb sha source sversion dsc; do
   fi
   [ -d "$d/usr/lib64" ] && cp -a "$d/usr/lib64" "$stage/usr/"
   [ "$name" = libc-bin ] && mkdir -p "$stage/usr/lib/locale" && cp -a "$d/usr/lib/locale/C.utf8" "$stage/usr/lib/locale/"
+  # (The zones alone: not the tables, the compiled source or the leap-second lists, which glibc does not read, nor
+  # localtime, a link to /etc/localtime, which is OSSys's to have or not.)
+  if [ "$name" = tzdata ]; then
+    cp -a "$d/usr/share/zoneinfo" "$stage/usr/share/"
+    rm -f "$stage/usr/share/zoneinfo"/{*.tab,tzdata.zi,leapseconds,leap-seconds.list,localtime}
+  fi
   doc="$d/usr/share/doc/$name"
   if [ -L "$doc" ]; then cp -a "$doc" "$stage/usr/share/doc/"
   elif [ -f "$doc/copyright" ]; then install -D -m 644 "$doc/copyright" "$stage/usr/share/doc/$name/copyright"

@@ -14,13 +14,19 @@ Debian's packages
     The recipe fetches the Debian 13 (trixie) amd64 packages named in
     ports/linux-root/packages.lock from one dated snapshot of Debian's archive
     on snapshot.debian.org, checks each by SHA-256, and stages part of each,
-    unchanged (its shared libraries; of libc-bin, the C.UTF-8 locale), for
+    unchanged (its shared libraries; of libc-bin, the C.UTF-8 locale; of
+    tzdata, the zone files), for
     the image's /usr/systems/linux. They are under their own licences, among
     them the GNU Lesser General Public License (the GNU C Library), the GNU
     General Public License version 3 with the GCC Runtime Library Exception
-    (libgcc_s, libstdc++, libatomic), the Apache License 2.0 (OpenSSL), and
-    the licences of zlib, bzip2, xz, Zstandard, libffi, libuuid, libxcrypt and
-    ncurses. Each package's licence goes with it into the image, as
+    (libgcc_s, libstdc++, libatomic, libgomp), the GNU Lesser General Public
+    License (GnuTLS, nettle, libidn2, libunistring, libtasn1, librtmp, GMP),
+    the Apache License 2.0 (OpenSSL), the MIT-style licences of Kerberos,
+    curl, expat and others, the OpenLDAP Public License, tzdata's public
+    domain, and the licences of zlib, bzip2, xz, Zstandard, LZ4, xxHash,
+    libffi, libuuid, libxcrypt, ncurses, readline (GPL-3.0-or-later), PCRE2,
+    SQLite (public domain), libselinux, libacl, libattr, libcap, nghttp2,
+    nghttp3, libpsl, libssh2, brotli, Cyrus SASL and p11-kit. Each package's licence goes with it into the image, as
     /usr/systems/linux/usr/share/doc/<package>/copyright (Debian's own file,
     which says which licence covers what).
 

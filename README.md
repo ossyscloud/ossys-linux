@@ -21,15 +21,23 @@ group `linux`. It builds on the base.
 
 Debian's own binaries, unchanged, as Debian lays them out (merged `/usr`:
 `lib` and `lib64` are links to `usr/lib` and `usr/lib64`, and the loader is
-`/lib64/ld-linux-x86-64.so.2`), some 17 MiB in all:
+`/lib64/ld-linux-x86-64.so.2`), some 33 MiB in all (15 as served):
 
 - glibc's loader and libraries (`libc`, `libm`, `libmvec`, `libresolv`, the
   stubs `libpthread`, `libdl`, `librt`, `libutil`, `libanl`, and
   `libnss_files` and `libnss_dns`), and the C.UTF-8 locale;
-- `libgcc_s`, `libstdc++`, `libatomic` (GCC 14);
-- OpenSSL 3's `libssl` and `libcrypto`; zlib, bzip2's, xz's and Zstandard's
-  libraries; `libffi`, `libuuid`, `libcrypt`; ncurses' `libtinfo`,
-  `libncursesw`, `libformw`, `libmenuw`, `libpanelw`;
+- `libgcc_s`, `libstdc++`, `libatomic`, `libgomp` (GCC 14);
+- OpenSSL 3's `libssl` and `libcrypto`; zlib, bzip2's, xz's, Zstandard's and
+  LZ4's libraries (with xxhash); `libffi`, `libuuid`, `libcrypt`, `libexpat`,
+  `libgmp`; ncurses' `libtinfo`, `libncursesw`, `libformw`, `libmenuw`,
+  `libpanelw`; readline; PCRE2, `libselinux`, `libacl`, `libattr`, `libcap`
+  (what coreutils, tar and grep link); SQLite;
+- libcurl (Debian's, on OpenSSL) and every library it links: nghttp2 and
+  nghttp3, libidn2 and libunistring, libpsl, libssh2, brotli, OpenLDAP and
+  SASL, Kerberos, and, through librtmp, GnuTLS with nettle, libtasn1 and
+  p11-kit;
+- tzdata's zone files, `/usr/share/zoneinfo` (OSSys gives programs `TZ` as
+  a POSIX rule, which needs none; a zone named in `TZ` is read there);
 - `/etc/ld.so.cache`, made at build, so the loader opens each library at
   once;
 - `/usr/lib/ssl/cert.pem` and `/usr/lib/ssl/certs`, links to OSSys's own
@@ -40,8 +48,8 @@ Debian's own binaries, unchanged, as Debian lays them out (merged `/usr`:
 
 Left out: programs (no shell, no coreutils), documentation but the copyright
 files, headers, static libraries, the character-set converters (`gconv`), the
-locales but C.UTF-8, and the shared objects only glibc's tools and debuggers
-load.
+locales but C.UTF-8, the shared objects only glibc's tools and debuggers load,
+and anything for X or GUIs.
 
 ## How Blink finds it
 
@@ -49,7 +57,7 @@ With no `BLINK_OVERLAYS` set, blink looks for each absolute path first in
 OSSys's own tree and then in `/usr/systems/linux`: the program's own files,
 `/home`, `/tmp`, `/proc`, `/dev` and `/etc` (`passwd`, `group`, `hosts`,
 `resolv.conf`, `nsswitch.conf`) are OSSys's, and only what OSSys has not got
-(the loader, the libraries, `ld.so.cache`, the locale) comes from Debian's
+(the loader, the libraries, `ld.so.cache`, the locale, the time zones) comes from Debian's
 root. A user's own `BLINK_OVERLAYS` replaces the default. The patch is the
 base's (`toolchains/ports/blink/patches/system-files.patch`).
 
