@@ -3,7 +3,7 @@
 # blink, /usr/bin/apt, for everyone (it is ours, BSD-3-Clause); without Linux's system files (someone outside the group
 # linux) it says, in one line, that it needs them. apt.c says what it does. It installs packages from the same dated
 # snapshot of Debian's archive as Linux's system files (the snapshot is read from the root's
-# var/lib/ossys-linux/packages, which ports/linux-root writes) into the user's $HOME/.linux, where blink looks after
+# var/lib/ossys-linux/packages, which ports/linux-root writes) into the user's $HOME/linux, where blink looks after
 # OSSys's own tree and before the system files.
 #
 # Linked with the ports' libarchive (a .deb's ar, its tars and their xz and gzip), liblzma, libbz2 and zlib, and

@@ -39,7 +39,7 @@ Debian's packages
 
 Packages apt installs
     apt (ports/apt) fetches Debian's packages only when a user asks, from the
-    same snapshot, into that user's own home ($HOME/.linux), each with its own
+    same snapshot, into that user's own home ($HOME/linux), each with its own
     copyright file as Debian ships it. Nothing of them is in this repository
     or in the image.
 

@@ -10,7 +10,7 @@
 
    (apt-get is the same program.) Packages come from the same dated snapshot of Debian's archive as Linux's system
    files (/usr/systems/linux, the group linux's), which names it in var/lib/ossys-linux/packages, so the two cannot
-   drift apart. They go into $HOME/.linux, laid out as Debian lays out its root; blink looks there after OSSys's own
+   drift apart. They go into $HOME/linux, laid out as Debian lays out its root; blink looks there after OSSys's own
    tree and before the system files, so an installed program finds its libraries and its data at the paths it was
    built for. Nothing of a package is run: maintainer scripts are not, and what they would have done is not done (but
    for the links update-alternatives would make, which are read from the script, never run).
@@ -1631,7 +1631,7 @@ static void about_programs(list *paths) {
   }
   if (any && (!path || !strstr(path, mine)))
     printf("To run these by name, add this line to ~/.bashrc (and start a new shell):\n"
-           "  export PATH=\"$PATH:$HOME/.linux/usr/bin:$HOME/.linux/usr/games\"\n");
+           "  export PATH=\"$PATH:$HOME/linux/usr/bin:$HOME/linux/usr/games\"\n");
   free(mine);
 }
 
@@ -1906,7 +1906,7 @@ static void usage(int code) {
          "  clean              forget the packages fetched (kept in " CACHE ")\n\n"
          "  -y                 answer yes to questions\n"
          "  -s                 say what would be done, and do nothing\n\n"
-         "Packages go in ~/.linux (maintainer scripts are not run).\n", me);
+         "Packages go in ~/linux (maintainer scripts are not run).\n", me);
   exit(code);
 }
 
@@ -1930,7 +1930,7 @@ int main(int argc, char **argv) {
   if (!cmd) usage(100);
   sysroot = getenv("OSSYS_APT_SYSTEM") ? getenv("OSSYS_APT_SYSTEM") : SYSTEM_ROOT;
   const char *home = getenv("HOME");
-  root = getenv("OSSYS_APT_ROOT") ? getenv("OSSYS_APT_ROOT") : fmt("%s/.linux", home && *home ? home : "/home");
+  root = getenv("OSSYS_APT_ROOT") ? getenv("OSSYS_APT_ROOT") : fmt("%s/linux", home && *home ? home : "/home");
   state = fmt("%s/var/lib/apt", root);
   read_system();
   archive_base = getenv("OSSYS_APT_ARCHIVE") ? getenv("OSSYS_APT_ARCHIVE") : fmt("https://snapshot.debian.org/archive/debian/%s", snapshot);

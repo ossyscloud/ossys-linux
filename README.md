@@ -57,7 +57,7 @@ and anything for X or GUIs.
 ## How Blink finds it
 
 With no `BLINK_OVERLAYS` set, blink looks for each absolute path first in
-OSSys's own tree, then in the user's `~/.linux` (where apt installs), and then
+OSSys's own tree, then in the user's `~/linux` (where apt installs), and then
 in `/usr/systems/linux`: the program's own files,
 `/home`, `/tmp`, `/proc`, `/dev` and `/etc` (`passwd`, `group`, `hosts`,
 `resolv.conf`, `nsswitch.conf`) are OSSys's, and only what OSSys has not got
@@ -70,7 +70,7 @@ base's (`toolchains/ports/blink/patches/system-files.patch`).
 `apt` (and `apt-get`, the same program; `/usr/bin/apt`, for everyone, saying
 in one line that it needs Linux's system files to anyone outside the group
 `linux`) installs Debian 13 packages for programs run through blink, from the
-same snapshot the system files come from, into `~/.linux`:
+same snapshot the system files come from, into `~/linux`:
 
     apt update                    the index of packages, signed by Debian and checked
     apt install [-y] <pkg>...     a package and what it needs (Depends, Pre-Depends; not Recommends)
@@ -78,11 +78,11 @@ same snapshot the system files come from, into `~/.linux`:
     apt list [--installed] [<pattern>]    apt search <word>...    apt show <pkg>...    apt clean
 
 `-s` says what would be done and does nothing. blink looks for each path in
-OSSys's own tree, then in `~/.linux`, then in `/usr/systems/linux`, so an
+OSSys's own tree, then in `~/linux`, then in `/usr/systems/linux`, so an
 installed program finds its libraries and data at the paths it was built for.
 To run installed programs by name, add to `~/.bashrc`:
 
-    export PATH="$PATH:$HOME/.linux/usr/bin:$HOME/.linux/usr/games"
+    export PATH="$PATH:$HOME/linux/usr/bin:$HOME/linux/usr/games"
 
 (OSSys's own programs of the same name come first; apt says which.)
 
@@ -93,9 +93,9 @@ To run installed programs by name, add to `~/.bashrc`:
   nothing is installed.
 - **Nothing of a package is run.** Maintainer scripts are not run; apt says
   so, in one line, of a `postinst` that does more than `ldconfig` (apt makes
-  `~/.linux/etc/ld.so.cache` itself, for the system files' libraries and
+  `~/linux/etc/ld.so.cache` itself, for the system files' libraries and
   yours) or `update-alternatives --install` (whose links apt makes, read from
-  the script). Paths are kept inside `~/.linux` (`/bin`, `/sbin` and `/lib`
+  the script). Paths are kept inside `~/linux` (`/bin`, `/sbin` and `/lib`
   merged into `/usr`); links leading out are left out; setuid and setgid bits
   are dropped; devices are left out.
 - **Names taken as there.** Essential packages and maintainer-script helpers
@@ -103,7 +103,7 @@ To run installed programs by name, add to `~/.bashrc`:
   `coreutils` and the like: the list, with the reason for each, is at
   `SATISFIED` in `ports/apt/apt.c`) satisfy dependencies without being
   installed: OSSys's own come first on every path anyway.
-- **Where things are.** `~/.linux/var/lib/apt`: the index (`packages`,
+- **Where things are.** `~/linux/var/lib/apt`: the index (`packages`,
   `packages.idx`, `provides`, `descriptions`, `release`; about 34 MB),
   `status` and `info/<package>.list`. Downloads in `/tmp/apt`.
 - **Fetching.** Debian's archive sends no CORS headers, so a page's fetch

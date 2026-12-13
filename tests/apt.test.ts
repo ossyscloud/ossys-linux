@@ -2,7 +2,7 @@
 // made-up packages in Debian's format (ar, tar, a Packages index, an InRelease signed with a key made for the test,
 // which OSSYS_APT_KEY names in place of Debian's), served from a directory (OSSYS_APT_ARCHIVE), so nothing needs the
 // internet. Resolving (versions, alternatives, Provides, what the system files have, the names taken as there, no
-// Recommends), installing into $HOME/.linux and running what was installed by blink (a program and its library,
+// Recommends), installing into $HOME/linux and running what was installed by blink (a program and its library,
 // built here by gcc, and a data file read by its Debian path), the safety of unpacking, refusing what does not
 // match its signature or its sum, removing (with what was installed only for it), and the plain line for someone
 // outside the group linux. One test reaches Debian's archive itself ([internet]): only in the full check, or by
@@ -139,7 +139,7 @@ describe.skipIf(!built || !have("gcc"))("apt, against an archive made here", () 
       execFile("node", [main, "run", "--no-cache", ...(img ? ["--image", img] : []), "--mount", `${dir}:/w`, "/bin/sh", "-c", env + script], { timeout: 180_000 }, (e, stdout, stderr) =>
         done({ code: e ? (typeof e.code === "number" ? e.code : -1) : 0, out: stdout, err: stderr, text: stdout + stderr }));
     });
-  const linux = (p: string) => join(dir, "home/.linux", p);
+  const linux = (p: string) => join(dir, "home/linux", p);
 
   beforeAll(() => {
     dir = mkdtempSync(join(tmpdir(), "apt-"));
@@ -207,14 +207,14 @@ describe.skipIf(!built || !have("gcc"))("apt, against an archive made here", () 
     expect(r.text).toContain("State: not installed");
   }, 180_000);
 
-  it("installs into ~/.linux, where blink finds the program, its library and its data by Debian's paths", async () => {
-    const r = await run("apt install -y hello && PATH=$PATH:$HOME/.linux/usr/bin && debhello && debhi && apt list --installed && apt -s install libc6");
+  it("installs into ~/linux, where blink finds the program, its library and its data by Debian's paths", async () => {
+    const r = await run("apt install -y hello && PATH=$PATH:$HOME/linux/usr/bin && debhello && debhi && apt list --installed && apt -s install libc6");
     expect(r.code).toBe(0);
     expect(r.text).toContain("hello from a Debian package\nhello from a Debian package\n");
     expect(r.out).toContain("hello/trixie 2:1.0-1 amd64 [installed]\n");
     expect(r.out).toContain("hello-data/trixie 1.0-1 amd64 [installed,automatic]\n");
     expect(r.text).toContain("libc6 is in Linux's system files already.");
-    expect(r.text).toContain("export PATH=\"$PATH:$HOME/.linux/usr/bin:$HOME/.linux/usr/games\"");
+    expect(r.text).toContain("export PATH=\"$PATH:$HOME/linux/usr/bin:$HOME/linux/usr/games\"");
     // the links: kept relative inside the root; the alternative's link made, not by running the postinst
     expect(readlinkSync(linux("usr/lib/x86_64-linux-gnu/libhello.so.1"))).toBe("libhello.so.1.0");
     expect(readlinkSync(linux("usr/share/doc/hello"))).toBe("hello-data");
@@ -280,7 +280,7 @@ describe.skipIf(!built || !FULL || !(await online()))("[internet] apt against De
   it("updates from the snapshot, installs tree and runs it", async () => {
     const dir = mkdtempSync(join(tmpdir(), "apt-net-"));
     try {
-      const r = await new Promise<string>((done) => execFile("node", [main, "run", "--no-cache", "--mount", `${dir}:/w`, "/bin/sh", "-c", "export HOME=/w; apt update && apt install -y tree && mkdir -p /tmp/t/a && ~/.linux/usr/bin/tree /tmp/t"], { timeout: 600_000 }, (_e, so, se) => done(so + se)));
+      const r = await new Promise<string>((done) => execFile("node", [main, "run", "--no-cache", "--mount", `${dir}:/w`, "/bin/sh", "-c", "export HOME=/w; apt update && apt install -y tree && mkdir -p /tmp/t/a && ~/linux/usr/bin/tree /tmp/t"], { timeout: 600_000 }, (_e, so, se) => done(so + se)));
       expect(r).toMatch(/\d{5} packages, Debian 13 \(trixie\) amd64/);
       expect(r).toMatch(/\/tmp\/t\n(`--|└──) a\n/); // (ASCII without a UTF-8 locale)
     } finally { rmSync(dir, { recursive: true, force: true }); }
