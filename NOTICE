@@ -1,0 +1,68 @@
+ossys-linux: which files are under which licence
+
+Everything here is OSSys's own work, under OSSys's BSD 3-Clause licence
+(LICENSE, and below): the recipe (ports/linux-root/build.sh), its tools
+(ports/linux-root/tools), the lock file (ports/linux-root/packages.lock,
+which only names Debian's packages and their hashes), the tests,
+component.json, this NOTICE and README.md. Nothing of a program's own is kept
+here.
+
+
+Others' work fetched rather than kept
+
+Debian's packages
+    The recipe fetches the Debian 13 (trixie) amd64 packages named in
+    ports/linux-root/packages.lock from one dated snapshot of Debian's archive
+    on snapshot.debian.org, checks each by SHA-256, and stages part of each,
+    unchanged (its shared libraries; of libc-bin, the C.UTF-8 locale), for
+    the image's /usr/systems/linux. They are under their own licences, among
+    them the GNU Lesser General Public License (the GNU C Library), the GNU
+    General Public License version 3 with the GCC Runtime Library Exception
+    (libgcc_s, libstdc++, libatomic), the Apache License 2.0 (OpenSSL), and
+    the licences of zlib, bzip2, xz, Zstandard, libffi, libuuid, libxcrypt and
+    ncurses. Each package's licence goes with it into the image, as
+    /usr/systems/linux/usr/share/doc/<package>/copyright (Debian's own file,
+    which says which licence covers what).
+
+The source of what is distributed
+    The image's /usr/systems/linux/usr/share/doc/PACKAGES names every package,
+    its version, and the exact Debian source package it was built from, as the
+    address of that source's .dsc in the same snapshot of Debian's archive
+    (https://snapshot.debian.org/archive/debian/<snapshot>/pool/...), beside
+    which are the upstream sources and Debian's changes. snapshot.debian.org
+    keeps every file Debian ever published at a fixed address, so the address
+    names the complete corresponding source of each binary for as long as the
+    binary is offered. The packages are not changed here: the binaries are
+    Debian's own, byte for byte.
+
+
+OSSys's licence
+
+BSD 3-Clause License
+
+Copyright (c) 2026, Nick Brown
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its
+   contributors may be used to endorse or promote products derived from
+   this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.

@@ -1,0 +1,96 @@
+# ossys-linux
+
+Linux's system files for x86-64 programs: a component of OSSys. OSSys runs
+Linux x86-64 programs through Blink, an x86-64 emulator in the base
+(`/usr/bin/blink`, and the personality `linux-x86_64`, which starts an x86-64
+ELF file by its own path). A statically linked program needs nothing more. A
+dynamically linked one, as most downloaded Linux programs are, needs glibc's
+loader and the shared libraries it names: this component puts them in the
+image, as a trimmed Debian 13 (trixie) amd64 root at `/usr/systems/linux`.
+
+Licence: BSD-3-Clause, OSSys's own work, as the base is. Debian's packages are
+not kept here: the recipe fetches them. NOTICE says under which licences they
+are, and where the source of each is.
+
+Optional: an image built without it has no `/usr/systems/linux`, and a
+dynamically linked x86-64 program then says, in one line, that it needs
+Linux's system files, which are in `/usr/systems/linux` for members of the
+group `linux`. It builds on the base.
+
+## What is in it
+
+Debian's own binaries, unchanged, as Debian lays them out (merged `/usr`:
+`lib` and `lib64` are links to `usr/lib` and `usr/lib64`, and the loader is
+`/lib64/ld-linux-x86-64.so.2`), some 17 MiB in all:
+
+- glibc's loader and libraries (`libc`, `libm`, `libmvec`, `libresolv`, the
+  stubs `libpthread`, `libdl`, `librt`, `libutil`, `libanl`, and
+  `libnss_files` and `libnss_dns`), and the C.UTF-8 locale;
+- `libgcc_s`, `libstdc++`, `libatomic` (GCC 14);
+- OpenSSL 3's `libssl` and `libcrypto`; zlib, bzip2's, xz's and Zstandard's
+  libraries; `libffi`, `libuuid`, `libcrypt`; ncurses' `libtinfo`,
+  `libncursesw`, `libformw`, `libmenuw`, `libpanelw`;
+- `/etc/ld.so.cache`, made at build, so the loader opens each library at
+  once;
+- `/usr/lib/ssl/cert.pem` and `/usr/lib/ssl/certs`, links to OSSys's own
+  certificate bundle in `/etc/ssl/certs`;
+- each package's copyright file in `usr/share/doc/<package>`, and
+  `usr/share/doc/PACKAGES`, which names each package, its version and the
+  exact Debian source it was built from.
+
+Left out: programs (no shell, no coreutils), documentation but the copyright
+files, headers, static libraries, the character-set converters (`gconv`), the
+locales but C.UTF-8, and the shared objects only glibc's tools and debuggers
+load.
+
+## How Blink finds it
+
+With no `BLINK_OVERLAYS` set, blink looks for each absolute path first in
+OSSys's own tree and then in `/usr/systems/linux`: the program's own files,
+`/home`, `/tmp`, `/proc`, `/dev` and `/etc` (`passwd`, `group`, `hosts`,
+`resolv.conf`, `nsswitch.conf`) are OSSys's, and only what OSSys has not got
+(the loader, the libraries, `ld.so.cache`, the locale) comes from Debian's
+root. A user's own `BLINK_OVERLAYS` replaces the default. The patch is the
+base's (`toolchains/ports/blink/patches/system-files.patch`).
+
+## How it is built
+
+`pnpm ports`, in the base, runs its one recipe, `ports/linux-root/build.sh`
+(`component.json`'s `ports`), after the base's own. It fetches each package
+named in `ports/linux-root/packages.lock` from one dated snapshot of Debian's
+archive on snapshot.debian.org (so the bytes never change), checks it by
+SHA-256, unpacks it with `ar` and `tar` (no root, no maintainer scripts,
+nothing of the root's run), keeps what is wanted, and stages the tree in the
+base's `.cache/ports/systems/linux`, outside what goes into the image whole.
+`component.json`'s `image-groups` declares it:
+
+    "usr/systems/linux": { "group": "linux", "from": "systems/linux", "mode": "0750", "public": ["usr/share/doc/"] }
+
+so `pnpm image` makes it a directory of the group `linux`: only that group's
+members see it, and a gate gives its files only to them. An image with it may
+be released only with the access map given to the gate.
+
+To change the packages or move to a newer snapshot (Debian's point releases
+and security fixes), from the base checkout:
+
+    node components/ossys-linux/ports/linux-root/tools/lock.ts --snapshot=YYYYMMDDTHHMMSSZ [package ...]
+
+which reads Debian's indices at that snapshot and writes `packages.lock`
+(with no packages named, those already in it).
+
+## Tests
+
+`tests/linux.test.ts`: the staged root, and x86-64 programs dynamically linked
+with glibc, built at test time by the build machine's gcc and g++ and run by
+blink on the whole stack in Node, as a member of the group `linux` (a C
+program, and a C++ one with iostream, an exception and threads) and as someone
+outside it (the plain line; a static program runs as before). From a base
+checkout, after `pnpm ports linux-root` and `pnpm image`:
+
+    pnpm components check ossys-linux
+
+## Where it lives
+
+Its repository is named in the base's `components.json`
+(https://github.com/ossyscloud/ossys-linux). In a checkout of the base it sits
+at `components/ossys-linux`.

@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# Linux's system files for x86-64 programs run by Blink: a trimmed Debian 13 (trixie) amd64 root, staged in
+# .cache/ports/systems/linux (outside out/, which goes into the image whole) for the image's /usr/systems/linux, a
+# directory of the group linux (component.json's image-groups): only that group's members see it, and a gate gives
+# its files only to them. blink (the base's toolchains/ports/blink) searches it after OSSys's own tree when no
+# BLINK_OVERLAYS is set, so a dynamically linked glibc program finds its loader and libraries there.
+#
+# The packages and their SHA-256 are in packages.lock beside this file (tools/lock.ts writes it from Debian's indices
+# at one dated snapshot of snapshot.debian.org): fetched from that snapshot, so the bytes never change, and checked.
+# They are unpacked without root, by ar and tar: no maintainer scripts, nothing of the root's run (the build machine
+# need not be x86-64). Kept of them: the shared libraries (less those only tools and debuggers load), the loader and
+# merged-/usr's links to it, the C.UTF-8 locale, and each package's copyright file. Made here: /etc/ld.so.cache
+# (tools/ldcache.ts, as ldconfig would make it), OpenSSL's certificate paths as links to OSSys's own bundle, and
+# usr/share/doc/PACKAGES, which names every package, its version and the exact Debian source it was built from.
+# Links are made relative, so that each stays inside the root (an absolute one would lead into OSSys's own tree),
+# but for the certificates', which are meant to.
+source "${OSSYS_ROOT:?the base checkout: pnpm ports sets it}/toolchains/ports/lib.sh"
+here="$(port linux-root)"
+stage="$ports/systems/linux"
+up_to_date linux-root "$here/packages.lock" "$here"/tools/*.ts && [ -f "$stage/usr/share/doc/PACKAGES" ] && exit 0
+
+snapshot=$(awk '$1 == "snapshot" { print $2 }' "$here/packages.lock")
+archive="https://snapshot.debian.org/archive/debian/$snapshot"
+work="$ports/linux-root-work"
+debs="$ports/debian"   # the packages as fetched, kept between builds (checked each time)
+rm -rf "$work" "$stage"
+mkdir -p "$work" "$debs" "$stage/etc" "$stage/usr/lib/x86_64-linux-gnu" "$stage/usr/share/doc"
+lib=usr/lib/x86_64-linux-gnu
+# Shared objects that only glibc's tools, debuggers and profilers load, or that nothing current links: left out.
+unwanted='^(libBrokenLocale|libc_malloc_debug|libmemusage|libpcprofile|libthread_db|libnsl|libnss_compat|libnss_hesiod|libtic)\.so'
+
+{
+  echo "The Debian packages this root is made from: Debian 13 (trixie), amd64, as they were in Debian's archive at"
+  echo "$archive"
+  echo "(snapshot.debian.org keeps every file Debian ever published, at a fixed address). Each line: the package, its"
+  echo "version, and its source package with the address of the exact source it was built from (the .dsc, beside the"
+  echo "source archives it names). Each package's licence is in usr/share/doc/<package>/copyright. Only part of each"
+  echo "package is here (its shared libraries, and the C.UTF-8 locale of libc-bin), unchanged."
+  echo
+} > "$work/PACKAGES"
+
+while read -r name version deb sha source sversion dsc; do
+  case "$name" in ''|'#'*|snapshot) continue ;; esac
+  file="$debs/$(basename "$deb")"
+  [ -f "$file" ] || { curl -fsSL -o "$file.part" "$archive/$deb" && mv "$file.part" "$file"; } || { echo "linux-root: could not fetch $archive/$deb" >&2; exit 1; }
+  echo "$sha  $file" | sha256sum -c - >/dev/null || { echo "linux-root: $deb does not match packages.lock" >&2; rm -f "$file"; exit 1; }
+  d="$work/$name"; mkdir -p "$d"
+  member=$(ar t "$file" | grep '^data\.tar')
+  (cd "$d" && ar x "$file" "$member" && tar -xf "$member" --no-same-owner --no-same-permissions && rm "$member")
+  # (Packages not yet moved to /usr put their libraries in /lib: merged, as /lib is a link to usr/lib here.)
+  [ -d "$d/lib/x86_64-linux-gnu" ] && { mkdir -p "$d/$lib"; cp -a "$d/lib/x86_64-linux-gnu/." "$d/$lib/"; }
+  if [ -d "$d/$lib" ]; then
+    for f in "$d/$lib"/*.so.* "$d/$lib"/ld-linux-x86-64.so.2; do
+      [ -e "$f" ] || [ -L "$f" ] || continue
+      base=$(basename "$f"); [[ "$base" =~ $unwanted ]] && continue
+      cp -a "$f" "$stage/$lib/"
+    done
+  fi
+  [ -d "$d/usr/lib64" ] && cp -a "$d/usr/lib64" "$stage/usr/"
+  [ "$name" = libc-bin ] && mkdir -p "$stage/usr/lib/locale" && cp -a "$d/usr/lib/locale/C.utf8" "$stage/usr/lib/locale/"
+  doc="$d/usr/share/doc/$name"
+  if [ -L "$doc" ]; then cp -a "$doc" "$stage/usr/share/doc/"
+  elif [ -f "$doc/copyright" ]; then install -D -m 644 "$doc/copyright" "$stage/usr/share/doc/$name/copyright"
+  else echo "linux-root: $name has no copyright file" >&2; exit 1; fi
+  echo "$name $version  source: $source $sversion  $archive/$dsc" >> "$work/PACKAGES"
+done < "$here/packages.lock"
+
+# Merged /usr, as Debian has it: the loader is /lib64/ld-linux-x86-64.so.2, the libraries /lib/x86_64-linux-gnu/...
+ln -s usr/lib "$stage/lib"
+ln -s usr/lib64 "$stage/lib64"
+[ -e "$stage/lib64/ld-linux-x86-64.so.2" ] || { echo "linux-root: no loader" >&2; exit 1; }
+# Links that lead outside the root would lead into OSSys's tree: each made relative, within the root.
+while IFS= read -r l; do
+  t=$(readlink "$l"); rel=$(realpath -m --relative-to="$(dirname "$l")" "$stage$t")
+  ln -sfn "$rel" "$l"
+done < <(find "$stage" -type l -lname '/*')
+# OpenSSL (OPENSSLDIR /usr/lib/ssl) finds its certificates in OSSys's own bundle, the one OSSys's programs use.
+mkdir -p "$stage/usr/lib/ssl"
+ln -s /etc/ssl/certs/ca-certificates.crt "$stage/usr/lib/ssl/cert.pem"
+ln -s /etc/ssl/certs "$stage/usr/lib/ssl/certs"
+node "$here/tools/ldcache.ts" "$stage" >/dev/null
+install -m 644 "$work/PACKAGES" "$stage/usr/share/doc/PACKAGES"
+# Every file must be the group's alone: none may be empty (an empty file's blob is anyone's).
+empty=$(find "$stage" -type f -empty | head -n 1)
+[ -z "$empty" ] || { echo "linux-root: $empty is empty" >&2; exit 1; }
+rm -rf "$work"
+mark_built linux-root
+echo "port: linux-root: $(find "$stage" -type f | wc -l) files, $(( $(du -sb --apparent-size "$stage" | cut -f1) / 1024 )) KiB -> $stage (the image's /usr/systems/linux, the group linux's)"

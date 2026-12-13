@@ -1,0 +1,20 @@
+{
+  "name": "ossys-linux",
+  "licence": "BSD-3-Clause",
+  "required": false,
+  "needs": [
+    "ossys"
+  ],
+  "ports": [
+    "linux-root"
+  ],
+  "apps": [],
+  "bundles": [],
+  "iconsets": [],
+  "image-groups": {
+    "usr/systems/linux": { "group": "linux", "from": "systems/linux", "mode": "0750", "public": ["usr/share/doc/"] }
+  },
+  "tests": [
+    "tests/linux.test.ts"
+  ]
+}
