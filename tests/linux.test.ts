@@ -89,9 +89,12 @@ describe.skipIf(!inImage || !have("gcc") || !have("g++"))("x86-64 programs linke
     expect(await run(["/bin/sh", "-c", "cd /x86 && ./cxx"])).toEqual({ code: 0, text: "C++: caught, threads 10\n" });
   }, 120_000);
 
-  it("says plainly what is missing to someone outside the group; a static program runs as before", async () => {
-    expect(await run(["/x86/cxx"], join(dir, "img"))).toEqual({ code: 127, text: "/x86/cxx: needs Linux's system files, which are in /usr/systems/linux for members of the group linux\n" });
-    // (Its setlocale finds no C.UTF-8 without the root: glibc reads locales from files.)
-    expect(await run(["/x86/static"], join(dir, "img"))).toEqual({ code: 0, text: "C: sqrt 1.4142, zlib none, locale none\n" });
+  it("is not there for someone outside the group: a program started by its path says whose it is, and blink says plainly what is missing", async () => {
+    // (The personality is the group's members' alone: by its own path a program is refused, static or not.)
+    expect(await run(["/x86/cxx"], join(dir, "img"))).toEqual({ code: 126, text: "/x86/cxx: Linux x86-64 programs are for members of the group linux\n" });
+    expect(await run(["/x86/static"], join(dir, "img"))).toEqual({ code: 126, text: "/x86/static: Linux x86-64 programs are for members of the group linux\n" });
+    expect(await run(["/usr/bin/blink", "/x86/cxx"], join(dir, "img"))).toEqual({ code: 127, text: "/x86/cxx: needs Linux's system files, which are in /usr/systems/linux for members of the group linux\n" });
+    // (Blink itself is an ordinary program. Its setlocale finds no C.UTF-8 without the root: glibc reads locales from files.)
+    expect(await run(["/usr/bin/blink", "/x86/static"], join(dir, "img"))).toEqual({ code: 0, text: "C: sqrt 1.4142, zlib none, locale none\n" });
   }, 120_000);
 });
