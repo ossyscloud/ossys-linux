@@ -12,7 +12,8 @@
 # merged-/usr's links to it, the C.UTF-8 locale, the time zones (tzdata's /usr/share/zoneinfo: its zone files only,
 # for a TZ naming a zone; a POSIX rule in TZ, as OSSys sets it, needs none), and each package's copyright file. Made here: /etc/ld.so.cache
 # (tools/ldcache.ts, as ldconfig would make it), OpenSSL's certificate paths as links to OSSys's own bundle, and
-# usr/share/doc/PACKAGES, which names every package, its version and the exact Debian source it was built from.
+# usr/share/doc/PACKAGES, which names every package, its version and the exact Debian source it was built from, and
+# var/lib/ossys-linux/packages, the snapshot and each package with its version, for apt (ports/apt).
 # Links are made relative, so that each stays inside the root (an absolute one would lead into OSSys's own tree),
 # but for the certificates', which are meant to.
 source "${OSSYS_ROOT:?the base checkout: pnpm ports sets it}/toolchains/ports/lib.sh"
@@ -39,6 +40,14 @@ unwanted='^(libBrokenLocale|libc_malloc_debug|libmemusage|libpcprofile|libthread
   echo "package is here (its shared libraries, the C.UTF-8 locale of libc-bin, tzdata's zone files), unchanged."
   echo
 } > "$work/PACKAGES"
+# What OSSys's apt (ports/apt) reads: the snapshot the root comes from, so that the packages it installs are from the
+# same one, and each package and its version, which it takes as installed.
+{
+  echo "# The Debian packages Linux's system files are made from, for OSSys's apt: the snapshot of Debian's archive,"
+  echo "# the suite, then each package and its version (only part of each package is here: see usr/share/doc/PACKAGES)."
+  echo "snapshot $snapshot"
+  echo "suite trixie"
+} > "$work/packages"
 
 while read -r name version deb sha source sversion dsc; do
   case "$name" in ''|'#'*|snapshot) continue ;; esac
@@ -70,6 +79,7 @@ while read -r name version deb sha source sversion dsc; do
   elif [ -f "$doc/copyright" ]; then install -D -m 644 "$doc/copyright" "$stage/usr/share/doc/$name/copyright"
   else echo "linux-root: $name has no copyright file" >&2; exit 1; fi
   echo "$name $version  source: $source $sversion  $archive/$dsc" >> "$work/PACKAGES"
+  echo "$name $version" >> "$work/packages"
 done < "$here/packages.lock"
 
 # Merged /usr, as Debian has it: the loader is /lib64/ld-linux-x86-64.so.2, the libraries /lib/x86_64-linux-gnu/...
@@ -87,6 +97,7 @@ ln -s /etc/ssl/certs/ca-certificates.crt "$stage/usr/lib/ssl/cert.pem"
 ln -s /etc/ssl/certs "$stage/usr/lib/ssl/certs"
 node "$here/tools/ldcache.ts" "$stage" >/dev/null
 install -m 644 "$work/PACKAGES" "$stage/usr/share/doc/PACKAGES"
+install -D -m 644 "$work/packages" "$stage/var/lib/ossys-linux/packages"
 # Every file must be the group's alone: none may be empty (an empty file's blob is anyone's).
 empty=$(find "$stage" -type f -empty | head -n 1)
 [ -z "$empty" ] || { echo "linux-root: $empty is empty" >&2; exit 1; }

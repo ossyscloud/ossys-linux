@@ -44,7 +44,10 @@ Debian's own binaries, unchanged, as Debian lays them out (merged `/usr`:
   certificate bundle in `/etc/ssl/certs`;
 - each package's copyright file in `usr/share/doc/<package>`, and
   `usr/share/doc/PACKAGES`, which names each package, its version and the
-  exact Debian source it was built from.
+  exact Debian source it was built from;
+- `var/lib/ossys-linux/packages`: the snapshot and each package with its
+  version, for apt (below), which installs from the same snapshot and takes
+  these as installed.
 
 Left out: programs (no shell, no coreutils), documentation but the copyright
 files, headers, static libraries, the character-set converters (`gconv`), the
@@ -54,17 +57,66 @@ and anything for X or GUIs.
 ## How Blink finds it
 
 With no `BLINK_OVERLAYS` set, blink looks for each absolute path first in
-OSSys's own tree and then in `/usr/systems/linux`: the program's own files,
+OSSys's own tree, then in the user's `~/.linux` (where apt installs), and then
+in `/usr/systems/linux`: the program's own files,
 `/home`, `/tmp`, `/proc`, `/dev` and `/etc` (`passwd`, `group`, `hosts`,
 `resolv.conf`, `nsswitch.conf`) are OSSys's, and only what OSSys has not got
 (the loader, the libraries, `ld.so.cache`, the locale, the time zones) comes from Debian's
 root. A user's own `BLINK_OVERLAYS` replaces the default. The patch is the
 base's (`toolchains/ports/blink/patches/system-files.patch`).
 
+## apt: Debian's packages in your home
+
+`apt` (and `apt-get`, the same program; `/usr/bin/apt`, for everyone, saying
+in one line that it needs Linux's system files to anyone outside the group
+`linux`) installs Debian 13 packages for programs run through blink, from the
+same snapshot the system files come from, into `~/.linux`:
+
+    apt update                    the index of packages, signed by Debian and checked
+    apt install [-y] <pkg>...     a package and what it needs (Depends, Pre-Depends; not Recommends)
+    apt remove [-y] <pkg>...      a package, and what was installed only for it
+    apt list [--installed] [<pattern>]    apt search <word>...    apt show <pkg>...    apt clean
+
+`-s` says what would be done and does nothing. blink looks for each path in
+OSSys's own tree, then in `~/.linux`, then in `/usr/systems/linux`, so an
+installed program finds its libraries and data at the paths it was built for.
+To run installed programs by name, add to `~/.bashrc`:
+
+    export PATH="$PATH:$HOME/.linux/usr/bin:$HOME/.linux/usr/games"
+
+(OSSys's own programs of the same name come first; apt says which.)
+
+- **Trust.** `InRelease` is checked against Debian's archive key for trixie,
+  compiled in (`ports/apt/debian-archive-key-13.asc`), the index against the
+  SHA-256 the signed `InRelease` gives it, each package against the SHA-256 the
+  index gives it. A package that does not match is refused and deleted, and
+  nothing is installed.
+- **Nothing of a package is run.** Maintainer scripts are not run; apt says
+  so, in one line, of a `postinst` that does more than `ldconfig` (apt makes
+  `~/.linux/etc/ld.so.cache` itself, for the system files' libraries and
+  yours) or `update-alternatives --install` (whose links apt makes, read from
+  the script). Paths are kept inside `~/.linux` (`/bin`, `/sbin` and `/lib`
+  merged into `/usr`); links leading out are left out; setuid and setgid bits
+  are dropped; devices are left out.
+- **Names taken as there.** Essential packages and maintainer-script helpers
+  the system files leave out on purpose (`dpkg`, `debconf`, `bash`,
+  `coreutils` and the like: the list, with the reason for each, is at
+  `SATISFIED` in `ports/apt/apt.c`) satisfy dependencies without being
+  installed: OSSys's own come first on every path anyway.
+- **Where things are.** `~/.linux/var/lib/apt`: the index (`packages`,
+  `packages.idx`, `provides`, `descriptions`, `release`; about 34 MB),
+  `status` and `info/<package>.list`. Downloads in `/tmp/apt`.
+- **Fetching.** Debian's archive sends no CORS headers, so a page's fetch
+  cannot read it: in a browser apt needs OSSys's network relay (the site's,
+  or the `ossys-netd` helper), and says so. The `ossys` command in Node
+  reaches it directly.
+
 ## How it is built
 
-`pnpm ports`, in the base, runs its one recipe, `ports/linux-root/build.sh`
-(`component.json`'s `ports`), after the base's own. It fetches each package
+`pnpm ports`, in the base, runs its recipes (`component.json`'s `ports`)
+after the base's own: `ports/linux-root/build.sh`, then `ports/apt/build.sh`,
+which compiles `apt.c` with the ports' libarchive, liblzma, libbz2, zlib and
+OpenSSL's libcrypto into the image's `/usr/bin/apt`. The root's recipe fetches each package
 named in `ports/linux-root/packages.lock` from one dated snapshot of Debian's
 archive on snapshot.debian.org (so the bytes never change), checks it by
 SHA-256, unpacks it with `ar` and `tar` (no root, no maintainer scripts,
@@ -88,6 +140,11 @@ which reads Debian's indices at that snapshot and writes `packages.lock`
 
 ## Tests
 
+`tests/apt.test.ts`: apt against an archive made at test time (made-up
+packages, a key of the test's own): resolving, installing and running through
+blink, the safety of unpacking, refusing what is not signed or does not
+match, removing, and the line for someone outside the group; one more test,
+`[internet]`, uses Debian's own archive, only in the full check or by hand.
 `tests/linux.test.ts`: the staged root, and x86-64 programs dynamically linked
 with glibc, built at test time by the build machine's gcc and g++ and run by
 blink on the whole stack in Node, as a member of the group `linux` (a C

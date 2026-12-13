@@ -6,7 +6,8 @@
     "ossys"
   ],
   "ports": [
-    "linux-root"
+    "linux-root",
+    "apt"
   ],
   "apps": [],
   "bundles": [],
@@ -15,6 +16,7 @@
     "usr/systems/linux": { "group": "linux", "from": "systems/linux", "mode": "0750", "public": ["usr/share/doc/"] }
   },
   "tests": [
+    "tests/apt.test.ts",
     "tests/linux.test.ts"
   ]
 }
