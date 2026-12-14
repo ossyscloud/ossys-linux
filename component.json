@@ -13,10 +13,18 @@
   "bundles": [],
   "iconsets": [],
   "image-groups": {
-    "usr/systems/linux": { "group": "linux", "from": "systems/linux", "mode": "0750", "public": ["usr/share/doc/"] }
+    "usr/systems/linux": {
+      "group": "linux",
+      "from": "systems/linux",
+      "mode": "0750",
+      "public": [
+        "usr/share/doc/"
+      ]
+    }
   },
   "tests": [
     "tests/apt.test.ts",
     "tests/linux.test.ts"
-  ]
+  ],
+  "tested-with": "bf21b13fe56d442256dc2f8d0f6dfe0a0fbbdd17"
 }
