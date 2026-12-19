@@ -77,6 +77,11 @@ while read -r name version deb sha source sversion dsc; do
   # (ncurses-base's terminfo entries: curses programs (htop, tmux, vim) find none in OSSys's tree and stop at
   # "Error opening terminal"; the package is Essential, so nothing Depends on it for apt to install.)
   [ "$name" = ncurses-base ] && cp -a "$d/usr/share/terminfo" "$d/usr/share/tabset" "$stage/usr/share/"
+  # (alsa-plugins' OSS module alone: the other plugins link PulseAudio, JACK, FFmpeg and more, none of which is here; it
+  # plays through /dev/dsp, which OSSys has, and /etc/asound.conf below makes it ALSA's default.)
+  if [ "$name" = libasound2-plugins ]; then
+    install -D -m 755 "$d/$lib/alsa-lib/libasound_module_pcm_oss.so" "$stage/$lib/alsa-lib/libasound_module_pcm_oss.so"
+  fi
   doc="$d/usr/share/doc/$name"
   if [ -L "$doc" ]; then cp -a "$doc" "$stage/usr/share/doc/"
   elif [ -f "$doc/copyright" ]; then install -D -m 644 "$doc/copyright" "$stage/usr/share/doc/$name/copyright"
@@ -98,6 +103,15 @@ done < <(find "$stage" -type l -lname '/*')
 mkdir -p "$stage/usr/lib/ssl"
 ln -s /etc/ssl/certs/ca-certificates.crt "$stage/usr/lib/ssl/cert.pem"
 ln -s /etc/ssl/certs "$stage/usr/lib/ssl/certs"
+# ALSA's default device is OSSys's /dev/dsp, through the OSS plugin (Blink passes the OSS ioctls to it): programs that
+# play through libasound (aplay, SDL, most games) then make sound; with no configuration they find no device.
+cat > "$stage/etc/asound.conf" <<'CONF'
+# ALSA on OSSys: sound goes to /dev/dsp (the Audio module), through the OSS plugin.
+pcm.!default {
+  type oss
+  device /dev/dsp
+}
+CONF
 node "$here/tools/ldcache.ts" "$stage" >/dev/null
 install -m 644 "$work/PACKAGES" "$stage/usr/share/doc/PACKAGES"
 install -D -m 644 "$work/packages" "$stage/var/lib/ossys-linux/packages"
