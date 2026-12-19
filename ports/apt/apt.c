@@ -1078,6 +1078,10 @@ static const char *alt_text(const alt *a) {
 
 /* Chooses p and, depth first, what it needs. -1 (said) when something it needs is not to be had. */
 static int soft; /* inside a Recommends: a failure is not said */
+/* What apt adds to a package whatever the index says, because the package does not work here without it: man-db
+   prints "can't resolve man7/groff_man.7" for every page without groff, which Debian's man-db only suggests
+   (it depends on groff-base alone). One small table, nothing else special-cased. */
+static const char *const ALSO[][2] = { { "man-db", "groff" } };
 static int choose(pkg *p, int manual) {
   want *w = xmalloc(sizeof *w);
   w->p = p;
@@ -1106,6 +1110,17 @@ static int choose(pkg *p, int manual) {
       }
     }
     free(g);
+  }
+  for (size_t i = 0; i < sizeof ALSO / sizeof *ALSO; i++) {
+    if (strcmp(p->f[F_NAME], ALSO[i][0])) continue;
+    alt a = { 0 };
+    snprintf(a.name, sizeof a.name, "%s", ALSO[i][1]);
+    pkg *c = met(&a) ? NULL : candidate(&a);
+    if (!c) continue;
+    size_t mark = chosen.n;
+    soft++;
+    if (choose(c, 0)) chosen.n = mark;
+    soft--;
   }
   if (with_recommends && *p->f[F_RECOMMENDS]) {
     /* what Debian installs by default: each group's first alternative to be had, left out when it cannot be chosen */
