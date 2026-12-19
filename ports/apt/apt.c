@@ -62,7 +62,7 @@ extern char **environ;
 
 static const char *me = "apt";
 static const char *sysroot, *root, *state;  /* the system files; the user's root; root/var/lib/apt */
-static int yes, simulate;
+static int yes, simulate, with_recommends;
 
 /* ---- Small things ----------------------------------------------------------------------------------------- */
 
@@ -951,7 +951,7 @@ static const char *const SATISFIED[] = {
   "debconf", "debconf-2.0", "cdebconf", /* answers maintainer scripts' questions: they are not run */
   "init-system-helpers", "sysvinit-utils", "lsb-base", "systemd-sysv", /* services' start and stop: OSSys has its own Services */
   "adduser", "passwd", "login", /* make system users in maintainer scripts; OSSys's /etc/passwd is its own */
-  "ucf", "install-info", "man-db", "dpkg-dev", /* configuration files, the Info index, manual pages' cache: script work */
+  "ucf", "install-info", "dpkg-dev", /* configuration files and the Info index: script work (man-db is installed: it is the `man` command) */
   "usr-is-merged", "usrmerge", "base-files", "base-passwd", /* the root's layout and /etc: apt merges /usr itself, /etc is OSSys's */
   "bash", "dash", "sh", "coreutils", "sed", "grep", "findutils", "diffutils", "tar", "gzip", "bzip2", "xz-utils", "util-linux", "bsdutils",
   "debianutils", "mawk", "awk", "gawk", "hostname", "procps", "ncurses-bin", /* OSSys's own, first on every path */
@@ -1077,6 +1077,7 @@ static const char *alt_text(const alt *a) {
 }
 
 /* Chooses p and, depth first, what it needs. -1 (said) when something it needs is not to be had. */
+static int soft; /* inside a Recommends: a failure is not said */
 static int choose(pkg *p, int manual) {
   want *w = xmalloc(sizeof *w);
   w->p = p;
@@ -1099,14 +1100,67 @@ static int choose(pkg *p, int manual) {
       if (!done) {
         buf b = { 0 };
         for (int k = 0; g[i][k].name[0]; k++) { if (k) puts_(&b, " | "); puts_(&b, alt_text(&g[i][k])); }
-        say("%s needs %s, which is not to be had", p->f[F_NAME], b.p);
+        if (!soft) say("%s needs %s, which is not to be had", p->f[F_NAME], b.p);
         free(g);
         return -1;
       }
     }
     free(g);
   }
+  if (with_recommends && *p->f[F_RECOMMENDS]) {
+    /* what Debian installs by default: each group's first alternative to be had, left out when it cannot be chosen */
+    size_t n;
+    group *g = groups(p->f[F_RECOMMENDS], &n);
+    for (size_t i = 0; i < n; i++) {
+      int done = 0;
+      for (int k = 0; g[i][k].name[0] && !done; k++) done = met(&g[i][k]) != 0;
+      for (int k = 0; g[i][k].name[0] && !done; k++) {
+        pkg *c = candidate(&g[i][k]);
+        if (!c) continue;
+        size_t mark = chosen.n;
+        soft++;
+        if (choose(c, 0)) chosen.n = mark;
+        soft--;
+        done = 1;
+      }
+    }
+    free(g);
+  }
   return 0;
+}
+
+/* The names of what the chosen packages recommend and nothing meets (each group's first alternative to be had),
+   at most `max`, with how many more there were. */
+static char *unmet_recommends(size_t max, size_t *more) {
+  list names = { 0 };
+  *more = 0;
+  for (size_t i = 0; i < chosen.n; i++) {
+    pkg *p = ((want *)chosen.v[i])->p;
+    if (!*p->f[F_RECOMMENDS]) continue;
+    size_t n;
+    group *g = groups(p->f[F_RECOMMENDS], &n);
+    for (size_t k = 0; k < n; k++) {
+      int done = 0;
+      for (int j = 0; g[k][j].name[0] && !done; j++) done = met(&g[k][j]) != 0;
+      for (int j = 0; g[k][j].name[0] && !done; j++) {
+        pkg *c = candidate(&g[k][j]);
+        if (!c) continue;
+        done = 1;
+        int dup = 0;
+        for (size_t x = 0; x < names.n && !dup; x++) dup = !strcmp(names.v[x], c->f[F_NAME]);
+        if (!dup) push(&names, c->f[F_NAME]);
+      }
+    }
+    free(g);
+  }
+  buf b = { 0 };
+  for (size_t i = 0; i < names.n; i++) {
+    if (i >= max) { *more = names.n - i; break; }
+    if (i) puts_(&b, " ");
+    puts_(&b, names.v[i]);
+  }
+  free(names.v);
+  return b.p;
 }
 
 /* ---- Unpacking a package ------------------------------------------------------------------------------------- */
@@ -1635,6 +1689,79 @@ static void about_programs(list *paths) {
   free(mine);
 }
 
+/* The common triggers, which Debian runs after the maintainer scripts and apt has no scripts to run: the machine id
+   (GTK and D-Bus want one; made once, in the user's root, where blink finds it after OSSys's own /etc), the icon
+   theme cache and gdk-pixbuf's loaders cache. The last two are made by Debian's own programs under blink, when they
+   are installed (gtk-update-icon-cache, gdk-pixbuf-query-loaders), for the themes and loaders this run brought. */
+static int run_guest(const char *prog, char *const *args, const char *out) {
+  char *argv[16] = { "blink", (char *)prog };
+  int n = 2;
+  for (; *args && n < 14; args++) argv[n++] = *args;
+  argv[n] = NULL;
+  pid_t pid;
+  int status;
+  posix_spawn_file_actions_t fa;
+  posix_spawn_file_actions_init(&fa);
+  posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);
+  if (out) posix_spawn_file_actions_addopen(&fa, 1, out, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  else posix_spawn_file_actions_addopen(&fa, 1, "/dev/null", O_WRONLY, 0);
+  int r = posix_spawn(&pid, "/usr/bin/blink", &fa, NULL, argv, environ);
+  posix_spawn_file_actions_destroy(&fa);
+  if (r) return -1;
+  while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+  return WIFEXITED(status) && WEXITSTATUS(status) == 0 ? 0 : -1;
+}
+
+static void machine_id(void) {
+  char *a = fmt("%s/etc/machine-id", root), *b = fmt("%s/var/lib/dbus/machine-id", root);
+  char *have = slurp(a, NULL);
+  if (!have) have = slurp(b, NULL);
+  char id[34];
+  if (have && strlen(have) >= 32) { memcpy(id, have, 32); }
+  else {
+    unsigned char r[16];
+    FILE *f = fopen("/dev/urandom", "r");
+    if (!f || fread(r, 1, 16, f) != 16) { if (f) fclose(f); return; }
+    fclose(f);
+    for (int i = 0; i < 16; i++) snprintf(id + 2 * i, 3, "%02x", r[i]);
+  }
+  id[32] = '\n';
+  id[33] = 0;
+  struct stat st;
+  if (stat(a, &st) && !mkdirs(fmt("%s/etc", root))) spill(a, id, 33);
+  if (stat(b, &st) && !mkdirs(fmt("%s/var/lib/dbus", root))) spill(b, id, 33);
+}
+
+static void triggers(list *paths) {
+  machine_id();
+  const char *ic = "usr/bin/gtk-update-icon-cache";
+  const char *qp = "usr/lib/x86_64-linux-gnu/gdk-pixbuf-2.0/gdk-pixbuf-query-loaders";
+  list themes = { 0 };
+  int loaders = 0;
+  for (size_t i = 0; i < paths->n; i++) {
+    const char *p = paths->v[i];
+    if (!strncmp(p, "usr/share/icons/", 16)) {
+      size_t k = strcspn(p + 16, "/");
+      if (!strcmp(p + 16 + k, "/index.theme")) push(&themes, strndup(p, 16 + k));
+    } else if (!strncmp(p, "usr/lib/x86_64-linux-gnu/gdk-pixbuf-2.0/2.10.0/loaders/", 55)) loaders = 1;
+  }
+  char *tool = fmt("%s/%s", root, ic);
+  if (themes.n && !access(tool, X_OK) && !simulate)
+    for (size_t i = 0; i < themes.n; i++) {
+      printf("Updating the icon cache of %s ...\n", (char *)themes.v[i] + 16);
+      fflush(stdout);
+      char *dir = fmt("%s/%s", root, (char *)themes.v[i]);
+      if (run_guest(tool, (char *[]){ "-q", "-f", "-t", dir, NULL }, NULL)) say("%s: the icon cache was not made", dir);
+    }
+  char *query = fmt("%s/%s", root, qp);
+  if (loaders && !access(query, X_OK) && !simulate) {
+    printf("Updating gdk-pixbuf's loaders cache ...\n");
+    fflush(stdout);
+    char *cache = fmt("%s/usr/lib/x86_64-linux-gnu/gdk-pixbuf-2.0/2.10.0/loaders.cache", root);
+    if (run_guest(query, (char *[]){ NULL }, cache)) say("gdk-pixbuf's loaders cache was not made");
+  }
+}
+
 static char *deb_cache(pkg *p) {
   const char *base = strrchr(p->f[F_FILENAME], '/');
   return fmt(CACHE "/%s", base ? base + 1 : p->f[F_FILENAME]);
@@ -1674,6 +1801,15 @@ static void install(char **args, int n) {
     printf("  %s (%s, %s)\n", p->f[F_NAME], p->f[F_VERSION], mib(strtod(p->f[F_SIZE], NULL)));
     down += strtod(p->f[F_SIZE], NULL);
     space += strtod(p->f[F_ISIZE], NULL) * 1024;
+  }
+  if (!with_recommends) {
+    size_t more;
+    char *rec = unmet_recommends(12, &more);
+    if (rec && *rec) {
+      printf("Recommended packages that are not installed (Debian installs them; add --install-recommends, or name them):\n  %s", rec);
+      if (more) printf(" and %zu more", more);
+      putchar('\n');
+    }
   }
   printf("%zu newly installed. Need to get %s of archives. After this operation, %s of additional disk space will be used.\n", chosen.n, mib(down), mib(space));
   if (simulate) return;
@@ -1727,6 +1863,7 @@ static void install(char **args, int n) {
   }
   write_status();
   ldcache();
+  triggers(&all);
   about_programs(&all);
 }
 
@@ -1898,15 +2035,16 @@ static void usage(int code) {
   printf("Usage: %s [-y] [-s] command [package ...]\n"
          "Debian 13 (" SUITE ") " ARCH " packages for Linux programs run through blink, installed in your home.\n\n"
          "  update             fetch the index of packages (signed by Debian, checked)\n"
-         "  install <pkg>...   install packages and what they need (not what they recommend)\n"
+         "  install <pkg>...   install packages and what they need (what they recommend is listed, not installed)\n"
          "  remove <pkg>...    remove packages, and what was installed only for them\n"
          "  list [--installed] [<pattern>]\n"
          "  search <word>...   packages whose name or description has every word\n"
          "  show <pkg>...      a package's details\n"
          "  clean              forget the packages fetched (kept in " CACHE ")\n\n"
          "  -y                 answer yes to questions\n"
-         "  -s                 say what would be done, and do nothing\n\n"
-         "Packages go in ~/linux (maintainer scripts are not run).\n", me);
+         "  -s                 say what would be done, and do nothing\n"
+         "  --install-recommends  install what packages recommend too, as Debian's apt does by default\n\n"
+         "Packages go in ~/linux (maintainer scripts are not run; the machine id, the icon theme cache and gdk-pixbuf's loaders cache are made).\n", me);
   exit(code);
 }
 
@@ -1921,6 +2059,8 @@ int main(int argc, char **argv) {
     if (!strcmp(a, "-y") || !strcmp(a, "--yes") || !strcmp(a, "--assume-yes")) yes = 1;
     else if (!strcmp(a, "-s") || !strcmp(a, "--simulate") || !strcmp(a, "--dry-run")) simulate = 1;
     else if (!strcmp(a, "--installed")) only_installed = 1;
+    else if (!strcmp(a, "--install-recommends")) with_recommends = 1;
+    else if (!strcmp(a, "--no-install-recommends")) with_recommends = 0;
     else if (!strcmp(a, "-h") || !strcmp(a, "--help")) usage(0);
     else if (!strcmp(a, "-q") || !strcmp(a, "--quiet")) {}
     else if (a[0] == '-' && a[1]) { say("unknown option %s", a); usage(100); }

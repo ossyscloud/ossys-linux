@@ -262,7 +262,7 @@ describe.skipIf(!built || !have("gcc"))("apt, against an archive made here", () 
     const left: string[] = [];
     const walk = (d: string) => { for (const f of readdirSync(d)) { const p = join(d, f); if (lstatSync(p).isDirectory()) walk(p); else left.push(p.slice(linux("").length + 1)); } };
     walk(linux(""));
-    expect(left.filter((p) => !p.startsWith("var/lib/apt/")).sort()).toEqual([]);
+    expect(left.filter((p) => !p.startsWith("var/lib/apt/") && !p.endsWith("machine-id")).sort()).toEqual([]);
     expect(readFileSync(linux("var/lib/apt/status"), "utf8")).toBe("");
   }, 180_000);
 
