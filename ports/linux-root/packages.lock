@@ -54,3 +54,4 @@ libhogweed6t64 3.10.1-1 pool/main/n/nettle/libhogweed6t64_3.10.1-1_amd64.deb b05
 libnettle8t64 3.10.1-1 pool/main/n/nettle/libnettle8t64_3.10.1-1_amd64.deb 1b03d4a9cd9c8143ba50fe6396f36937e901a317d492d179f4596862c1731cfe nettle 3.10.1-1 pool/main/n/nettle/nettle_3.10.1-1.dsc
 libtasn1-6 4.20.0-2+deb13u1 pool/main/libt/libtasn1-6/libtasn1-6_4.20.0-2+deb13u1_amd64.deb 23fec6e06583ce2bad9b2c04c9b485e90440e259b1abf8677cd80d3ce60831ad libtasn1-6 4.20.0-2+deb13u1 pool/main/libt/libtasn1-6/libtasn1-6_4.20.0-2+deb13u1.dsc
 libp11-kit0 0.25.5-3 pool/main/p/p11-kit/libp11-kit0_0.25.5-3_amd64.deb 784bf2063e166c8bc851a32623b74ebd85c499043a9d57c5bbd64fa63447f45a p11-kit 0.25.5-3 pool/main/p/p11-kit/p11-kit_0.25.5-3.dsc
+ncurses-base 6.5+20250216-2 pool/main/n/ncurses/ncurses-base_6.5+20250216-2_all.deb 190e775260a38973c415a36ae99f33ad1b37ea6ca99929d7c5d53843fc23e914 ncurses 6.5+20250216-2 pool/main/n/ncurses/ncurses_6.5+20250216-2.dsc

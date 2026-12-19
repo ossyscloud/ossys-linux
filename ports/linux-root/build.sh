@@ -9,7 +9,7 @@
 # at one dated snapshot of snapshot.debian.org): fetched from that snapshot, so the bytes never change, and checked.
 # They are unpacked without root, by ar and tar: no maintainer scripts, nothing of the root's run (the build machine
 # need not be x86-64). Kept of them: the shared libraries (less those only tools and debuggers load), the loader and
-# merged-/usr's links to it, the C.UTF-8 locale, the time zones (tzdata's /usr/share/zoneinfo: its zone files only,
+# merged-/usr's links to it, the C.UTF-8 locale, the terminfo entries (ncurses-base's), the time zones (tzdata's /usr/share/zoneinfo: its zone files only,
 # for a TZ naming a zone; a POSIX rule in TZ, as OSSys sets it, needs none), and each package's copyright file. Made here: /etc/ld.so.cache
 # (tools/ldcache.ts, as ldconfig would make it), OpenSSL's certificate paths as links to OSSys's own bundle, and
 # usr/share/doc/PACKAGES, which names every package, its version and the exact Debian source it was built from, and
@@ -74,6 +74,9 @@ while read -r name version deb sha source sversion dsc; do
     cp -a "$d/usr/share/zoneinfo" "$stage/usr/share/"
     rm -f "$stage/usr/share/zoneinfo"/{*.tab,tzdata.zi,leapseconds,leap-seconds.list,localtime}
   fi
+  # (ncurses-base's terminfo entries: curses programs (htop, tmux, vim) find none in OSSys's tree and stop at
+  # "Error opening terminal"; the package is Essential, so nothing Depends on it for apt to install.)
+  [ "$name" = ncurses-base ] && cp -a "$d/usr/share/terminfo" "$d/usr/share/tabset" "$stage/usr/share/"
   doc="$d/usr/share/doc/$name"
   if [ -L "$doc" ]; then cp -a "$doc" "$stage/usr/share/doc/"
   elif [ -f "$doc/copyright" ]; then install -D -m 644 "$doc/copyright" "$stage/usr/share/doc/$name/copyright"
