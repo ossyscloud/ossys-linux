@@ -49,6 +49,15 @@ fetched only when read):
   headers, so that a C program can be compiled, linked and run (`cc` is
   `gcc`). Left out of them: link-time optimisation (`lto1`, `lto-dump`), the
   sanitizers' run-time, gprofng, and groff's X previewer;
+- X's development headers (Xlib, xcb, Xext, ICE, SM, Xt, Xmu, Xpm, Xaw) with
+  the links the linker finds each library by, and the X Toolkit's libraries,
+  so that an X program builds with the root's gcc
+  (`gcc prog.c -lXaw -lXmu -lXt -lXext -lX11`); not their static libraries,
+  manual pages or pkg-config files, nor Xft's or FreeType's headers;
+- fontconfig's cache of the image's fonts in Debian's fontconfig's format
+  (`usr/lib/fontconfig/cache`), made at build by the build machine's
+  `fc-cache` when it is fontconfig 2.15, so that an X program's first start in
+  a session does not scan the fonts;
 - manual pages: those of the programs above, the Linux manual pages
   (`manpages`, `manpages-dev`: the system calls and the C library), and those
   of the programs OSSys has of its own (coreutils, grep, sed, find, tar,
@@ -76,13 +85,15 @@ are not here: both stand on `ptrace`, which Blink does not have (strace stops
 at `PTRACE_TRACEME: Function not implemented`); `blink -s -e prog` logs a
 program's system calls to standard error instead.
 
-The programs are in `/usr/systems/linux/usr/bin`. To run them by name, add it
-to `PATH` after OSSys's own directories (in `~/.bashrc`, with apt's line if
-you use apt):
+The programs are in `/usr/systems/linux/usr/bin`. For a member of the group
+`linux` it is on `PATH` already, after OSSys's own directories, so OSSys's
+programs win a clash (the Env module puts it there); man needs it, as it runs
+groff's `nroff` by name. With apt, add its line to `~/.bashrc`:
 
-    export PATH="$PATH:$HOME/linux/usr/bin:/usr/systems/linux/usr/bin"
+    export PATH="$PATH:$HOME/linux/usr/bin"
 
-man needs it too: it runs groff's `nroff` by name.
+Linux programs may start OSSys's own programs in `/bin` and `/usr/bin` (a
+script's `sed`), which run held to the same reach as the Linux program.
 
 ## How Blink finds it
 

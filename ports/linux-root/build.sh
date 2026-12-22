@@ -20,14 +20,20 @@
 # Beside the libraries, a few programs are kept whole (the packages in $programs below: man-db with groff, htop, and
 # gcc with binutils and glibc's headers), because a user in a browser without the network relay cannot apt install
 # them; and the manual pages alone of the packages in $manuals (the GNU and other programs OSSys has natively, and
-# the Linux manual pages of the system calls and the C library), so that `man ls` has a page. Of a program's package
+# the Linux manual pages of the system calls and the C library), so that `man ls` has a page; and X's headers
+# (the packages in $headers), so that an X program can be built there. Of a program's package
 # everything is kept but its documentation (the copyright file stays), translations, Info manuals, and the parts
 # named in drop() below (link-time optimisation, the sanitizers' and gprofng's run-time, groff's X previewer), which
 # cannot run here or need what is not here. /bin, /sbin and /lib are merged into /usr, as apt does.
 source "${OSSYS_ROOT:?the base checkout: pnpm ports sets it}/toolchains/ports/lib.sh"
 here="$(port linux-root)"
 stage="$ports/systems/linux"
-up_to_date linux-root "$here/packages.lock" "$here"/tools/*.ts && [ -f "$stage/usr/share/doc/PACKAGES" ] && exit 0
+# The image's fonts as OSSys's fontconfig configuration names them (components/ossys-lgpl's gtk3 runtime), for the
+# cache below: they are part of what the root is built from.
+fontdirs=$(sed -n 's|^ *<dir>\(/usr/share/fonts/[^<]*\)</dir>.*|\1|p' "$out/etc/fonts/fonts.conf" 2>/dev/null)
+fontfiles=$(for d in $fontdirs; do [ -d "$out$d" ] && find "$out$d" -type f; done | sort)
+up_to_date linux-root "$here/packages.lock" "$here"/tools/*.ts $( [ -n "$fontdirs" ] && echo "$out/etc/fonts/fonts.conf") $fontfiles \
+  && [ -f "$stage/usr/share/doc/PACKAGES" ] && exit 0
 
 snapshot=$(awk '$1 == "snapshot" { print $2 }' "$here/packages.lock")
 archive="https://snapshot.debian.org/archive/debian/$snapshot"
@@ -45,6 +51,12 @@ programs=" man-db groff-base groff bsdextrautils htop gcc gcc-14 gcc-14-x86-64-l
   cpp-14-x86-64-linux-gnu cpp-x86-64-linux-gnu binutils binutils-x86-64-linux-gnu binutils-common libgcc-14-dev libc6-dev
   libc-dev-bin linux-libc-dev libcrypt-dev rpcsvc-proto "
 programs=" $(echo $programs) "
+# Packages of which only the headers are kept, and the links the linker finds a library by (libX11.so): X's
+# development files, so that an X program can be built with the root's gcc (gcc -lX11 -lXaw ...); not their static
+# libraries, manual pages or pkg-config files (the root has no pkg-config).
+headers=" x11proto-dev libxau-dev libxdmcp-dev libxcb1-dev libx11-dev libxext-dev libice-dev libsm-dev libxt-dev
+  libxmu-headers libxmu-dev libxpm-dev libxaw7-dev "
+headers=" $(echo $headers) "
 # Packages of which only the manual pages are kept: not apt's "installed" (OSSys has its own of their programs).
 manuals=" coreutils grep sed findutils diffutils tar gzip bzip2 xz-utils bash dash less nano vim-common make patch file
   tree procps psmisc wget curl git-man rsync screen tmux jq openssh-client unzip zip sqlite3 xxd debianutils manpages
@@ -83,8 +95,8 @@ drop() {
   echo "source archives it names). Each package's licence is in usr/share/doc/<package>/copyright. Only part of most"
   echo "packages is here, unchanged: of a library, its shared libraries; of libc-bin, the C.UTF-8 locale; of tzdata,"
   echo "the zone files; of the programs (man-db, groff, htop, gcc, binutils, glibc's headers), everything but their"
-  echo "documentation, translations and the parts that cannot run here; of the packages listed at the end, only their"
-  echo "manual pages."
+  echo "documentation, translations and the parts that cannot run here; of X's development packages, their headers and"
+  echo "the links to their libraries; of the packages listed at the end, only their manual pages."
   echo
 } > "$work/PACKAGES"
 # What OSSys's apt (ports/apt) reads: the snapshot the root comes from, so that the packages it installs are from the
@@ -123,6 +135,11 @@ while read -r name version deb sha source sversion dsc; do
     done
     drop "$d" "$name"
     cp -a "$d/." "$stage/"
+    continue
+  fi
+  if [[ "$headers" == *" $name "* ]]; then
+    [ -d "$d/usr/include" ] && mkdir -p "$stage/usr/include" && cp -a "$d/usr/include/." "$stage/usr/include/"
+    for f in "$d/$lib"/*.so; do [ -L "$f" ] && cp -a "$f" "$stage/$lib/"; done
     continue
   fi
   # (Packages not yet moved to /usr put their libraries in /lib: merged, as /lib is a link to usr/lib here.)
@@ -182,6 +199,25 @@ pcm.!default {
   device /dev/dsp
 }
 CONF
+# fontconfig's cache of the image's fonts, in Debian's fontconfig's format (2.15, "le64"), so that an X program's first
+# start in a session does not scan them (0.6 s under Blink). OSSys's fonts.conf names /usr/lib/fontconfig/cache first;
+# OSSys's own there (for wasm32, "le32d8") is not in the linux-x86_64 personality's reach, so Blink finds this one in the
+# root at the same path. Made by the build machine's fc-cache, which must be fontconfig 2.15 too (the format is the
+# version's), over a copy of the fonts at their image paths (--sysroot: the cache names them without it), each
+# directory given the time 0 and SOURCE_DATE_EPOCH=0, as the image gives every directory 0 (HTTPFS) and fontconfig
+# takes a cache whose recorded time differs as stale. Left out, with a line, without the fonts or such an fc-cache.
+if [ -n "$fontdirs" ] && fc-cache --version 2>&1 | grep -q ' 2\.15\.'; then
+  fc="$work/fontconfig"; mkdir -p "$fc/etc/fonts"
+  { echo '<?xml version="1.0"?>'; echo '<fontconfig>'
+    for d in $fontdirs; do [ -d "$out$d" ] && mkdir -p "$fc$(dirname "$d")" && cp -a "$out$d" "$fc$d" && echo "  <dir>$d</dir>"; done
+    echo '  <cachedir>/usr/lib/fontconfig/cache</cachedir>'; echo '</fontconfig>'; } > "$fc/etc/fonts/fonts.conf"
+  find "$fc/usr/share/fonts" -type d -exec touch -h -d @0 {} +
+  FONTCONFIG_FILE=/etc/fonts/fonts.conf SOURCE_DATE_EPOCH=0 fc-cache --sysroot="$fc" -f >/dev/null
+  mkdir -p "$stage/usr/lib/fontconfig/cache"
+  cp "$fc"/usr/lib/fontconfig/cache/*-le64.cache-9 "$fc/usr/lib/fontconfig/cache/CACHEDIR.TAG" "$stage/usr/lib/fontconfig/cache/"
+else
+  echo "linux-root: no font cache (needs OSSys's fonts.conf in out/ and the build machine's fc-cache of fontconfig 2.15)" >&2
+fi
 node "$here/tools/ldcache.ts" "$stage" >/dev/null
 install -m 644 "$work/PACKAGES" "$stage/usr/share/doc/PACKAGES"
 install -D -m 644 "$work/packages" "$stage/var/lib/ossys-linux/packages"

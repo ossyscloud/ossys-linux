@@ -67,7 +67,8 @@ describe.skipIf(!built)("the staged root", () => {
   });
 });
 // What a Linux program tries, each argument an operation on a path or a pid: r read, w write, x start (its exit status, or
-// 100 and errno), k signal 0, c connect to a Unix socket. Each prints its result, a negated errno where it failed.
+// 100 and errno), k signal 0, c connect to a Unix socket, s a shell command (system(): OSSys's /bin/sh, its status).
+// Each prints its result, a negated errno where it failed.
 const PROBE = `#include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -79,12 +80,14 @@ const PROBE = `#include <errno.h>
 #include <sys/wait.h>
 #include <unistd.h>
 int main(int argc, char **argv) {
+  setvbuf(stdout, 0, _IONBF, 0);
   for (int i = 1; i < argc; i++) {
     const char *a = argv[i] + 2; int r = 0, fd;
     switch (argv[i][0]) {
     case 'r': case 'w': fd = open(a, argv[i][0] == 'r' ? O_RDONLY : O_WRONLY | O_CREAT | O_TRUNC, 0644); r = fd < 0 ? -errno : close(fd); break;
     case 'x': { pid_t p = fork(); if (!p) { execl(a, a, (char *)0); _exit(100 + errno); } int st; waitpid(p, &st, 0); r = WEXITSTATUS(st); break; }
     case 'k': r = kill(atoi(a), 0) < 0 ? -errno : 0; break;
+    case 's': r = WEXITSTATUS(system(a)); break;
     case 'c': { struct sockaddr_un u = { .sun_family = AF_UNIX }; strcpy(u.sun_path, a); fd = socket(AF_UNIX, SOCK_STREAM, 0); r = connect(fd, (struct sockaddr *)&u, sizeof u) < 0 ? -errno : 0; close(fd); break; }
     }
     printf("%c %s %d\\n", argv[i][0], a, r);
@@ -139,6 +142,16 @@ describe.skipIf(!inImage || !have("gcc") || !have("g++"))("x86-64 programs linke
     expect(r.code).toBe(0);
     expect(r.text).toMatch(/^r \/etc\/motd -2\nr \/apps\/Utilities -2\nw \/home\/!Boot\/Boot\.json -30\nw \/home\/mine 0\nr \/usr\/systems\/linux\/etc\/ld\.so\.cache 0\nx \/tmp\/x86\/native 113\nk [2-9]\d* -3\nc \/tmp\/n\.sock -111\nbash reads\n$/);
   }, 120_000);
+
+  it("starts OSSys's own programs in /bin and /usr/bin, which are held to the same reach as the Linux program that started them", async () => {
+    // (A Linux program's shell commands: OSSys's sh, sed, cat, ls, env and kill, each started confined as linux-x86_64. They
+    // see what the Linux program sees and no more: not /etc/motd or /apps, not the bash outside, not a program elsewhere.)
+    const r = await run(["/bin/bash", "-c", `cp /bin/true /tmp/x86/native; /tmp/x86/probe 's:echo hi | sed s/hi/ho/' 's:/usr/bin/env -i /bin/ls /' 's:cat /etc/motd 2>/dev/null' \
+      's:ls /apps 2>/dev/null' 's:head -c 0 /usr/systems/linux/etc/ld.so.cache' "s:kill -0 $$ 2>/dev/null" 's:/tmp/x86/native 2>/dev/null'; head -c 0 /etc/motd && echo bash reads`]);
+    expect(r.code).toBe(0);
+    expect(r.text).toMatch(new RegExp(`^${["ho", "s echo hi \\| sed s/hi/ho/ 0", "bin", "dev", "etc", "home", "proc", "tmp", "usr", "s /usr/bin/env -i /bin/ls / 0", "s cat /etc/motd 2>/dev/null 1",
+      "s ls /apps 2>/dev/null 2", "s head -c 0 /usr/systems/linux/etc/ld\\.so\\.cache 0", "s kill -0 [2-9]\\d* 2>/dev/null 1", "s /tmp/x86/native 2>/dev/null 126", "bash reads\n"].join("\n")}$`));
+  }, 120_000);
 });
 
 /** `ossys run` of the image as built, with `dir` at /tmp/x86 and the root's programs on PATH after OSSys's own. */
@@ -167,12 +180,31 @@ while time.time() - t < 60:
 print("drew" if sent else "did not draw", "ended", os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
 `;
 
+// An X Toolkit program built against the root's headers: one function of each library taken, so that each must link.
+const XAW = `#include <stdio.h>
+#include <X11/Xlib.h>
+#include <X11/Intrinsic.h>
+#include <X11/StringDefs.h>
+#include <X11/Xaw/Label.h>
+#include <X11/Xaw/XawInit.h>
+#include <X11/Xmu/Atoms.h>
+#include <X11/extensions/shape.h>
+void *used[] = { (void *)XawInitializeWidgetSet, (void *)XmuInternAtom, (void *)XShapeQueryExtension, (void *)XtToolkitInitialize, (void *)XOpenDisplay };
+int main(void) {
+  int n = 0;
+  for (unsigned i = 0; i < sizeof used / sizeof *used; i++) n += used[i] != 0;
+  printf("Xlib %d, Xt %d, %s linked, %s\\n", XlibSpecificationRelease, XtSpecificationRelease, n == 5 ? "all" : "not all", XOpenDisplay(NULL) ? "a display" : "no display");
+  return labelWidgetClass == 0;
+}
+`;
+
 describe.skipIf(!inImage)("the programs in the root", () => {
   let dir = "";
   beforeAll(() => {
     dir = mkdtempSync(join(tmpdir(), "linux-tools-"));
     writeFileSync(join(dir, "hello.c"), '#include <stdio.h>\nint main(void) { printf("hello from gcc %d\\n", __GNUC__); return 0; }\n');
     writeFileSync(join(dir, "drive.py"), DRIVE);
+    writeFileSync(join(dir, "xaw.c"), XAW);
   });
   afterAll(() => { if (dir) rmSync(dir, { recursive: true, force: true }); });
 
@@ -180,6 +212,21 @@ describe.skipIf(!inImage)("the programs in the root", () => {
     const man = await inRoot(dir, "man ls | head -n 4");
     expect(man.text).toMatch(/^LS\(1\) +User Commands +LS\(1\)\n\nNAME\n +ls - list directory contents\n$/);
     expect(await inRoot(dir, "/bin/python drive.py 'Load average' /usr/systems/linux/usr/bin/htop")).toMatchObject({ code: 0, text: "drew ended 0\n" });
+  }, 300_000);
+
+  it("finds Linux's programs by name for a member of the group linux, after OSSys's own", async () => {
+    // (No PATH of the test's own: the Env module's, as a Terminal's shell has it. Outside the group, nothing more on it.)
+    const plain = (img?: string) => new Promise<string>((done) => execFile("node", [main, "run", "--no-cache", ...(img ? ["--image", img] : []), "/bin/bash", "-c",
+      "echo $PATH; command -v htop man gcc ls grep python; gcc --version | head -n 1; htop --version | head -n 1"], { timeout: 120_000 }, (_e, stdout, stderr) => done(stdout + stderr)));
+    expect(await plain()).toBe(["/bin:/usr/bin:/home/.npm-global/bin:/usr/systems/linux/usr/bin", ...["htop", "man", "gcc"].map((p) => `/usr/systems/linux/usr/bin/${p}`), "/bin/ls", "/bin/grep", "/bin/python",
+      "gcc (Debian 14.2.0-19) 14.2.0", "htop 3.4.1", ""].join("\n"));
+    symlinkSync(image, join(dir, "img"));
+    expect((await plain(join(dir, "img"))).split("\n").slice(0, 4)).toEqual(["/bin:/usr/bin:/home/.npm-global/bin", "/bin/ls", "/bin/grep", "/bin/python"]);
+  }, 300_000);
+
+  it("compiles and links an X Toolkit program with the root's X headers (Xlib, Xext, Xt, Xmu, Xaw)", async () => {
+    const r = await inRoot(dir, "gcc -O1 -o xaw xaw.c -lXaw -lXmu -lXt -lXext -lX11 && env -u DISPLAY ./xaw");
+    expect(r).toMatchObject({ code: 0, text: "Xlib 6, Xt 7, all linked, no display\n" });
   }, 300_000);
 
   it("gcc compiles and links a C program, which runs", async () => {
