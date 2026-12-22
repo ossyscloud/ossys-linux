@@ -95,6 +95,25 @@ in `/usr/systems/linux`: the program's own files,
 root. A user's own `BLINK_OVERLAYS` replaces the default. The patch is the
 base's (`toolchains/ports/blink/patches/system-files.patch`).
 
+## What a Linux program may reach
+
+Blink and every Linux program under it are confined (since 22 Dec 2026): held
+by OSSys's kernel and FileSwitch to what the personality's manifest
+(`/usr/lib/personalities/linux-x86_64.json`, the base's) names, whatever the
+program, or Blink, does. They see `/home` and `/tmp` (read and write; but
+`/home/!Boot`, the Filer's start-up files and the Choices, read-only),
+`/usr/systems/linux`, `/proc`, the devices and pseudo-terminals, and of
+OSSys's own files only the users, the name service's configuration, fonts,
+X's locale tables and terminfo: nothing else of OSSys's tree, so in the order
+above blink finds the rest in `~/linux` and `/usr/systems/linux`. Folders
+mounted elsewhere than under `/home` or `/tmp` are not there for them. They
+start only Linux programs and OSSys's `sh` and `bash` (for scripts, run
+confined alike), so a script's other commands must be Debian's, installed
+with apt. They reach the network, one another's sockets and the X display
+(`/tmp/.X11-unix`), not other programs' sockets or loopback services, and
+see and signal only one another. A static program still runs for anyone,
+held to the same reach. `docs/emulation.md` in the documentation and ADR 0098.
+
 ## apt: Debian's packages in your home
 
 `apt` (and `apt-get`, the same program; `/usr/bin/apt`, for everyone, saying
@@ -177,9 +196,11 @@ match, removing, and the line for someone outside the group; one more test,
 `[internet]`, uses Debian's own archive, only in the full check or by hand.
 `tests/linux.test.ts`: the staged root, and x86-64 programs dynamically linked
 with glibc, built at test time by the build machine's gcc and g++ and run by
-blink on the whole stack in Node, as a member of the group `linux` (a C
+blink on the whole stack in Node (its files mounted under `/tmp`, where a
+Linux program may see them), as a member of the group `linux` (a C
 program, and a C++ one with iostream, an exception and threads) and as someone
-outside it (the plain line; a static program runs as before); the root's
+outside it (the plain line; a static program runs as before); a Linux program
+held to the reach (no file, program, process or socket outside it); the root's
 programs (`man ls`, htop in a pseudo-terminal, gcc compiling and running a C
 program); and an Xlib and Xft client (`tests/xclient.c`) built by the root's
 gcc and run against Xossys in a stack with the Wimp, its window's pixels read

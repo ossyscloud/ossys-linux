@@ -4,7 +4,8 @@
 // member of the group linux (the command makes its user a member of every group the image's access map names), a C
 // program using libm, zlib and the C.UTF-8 locale, and a C++ one with iostream, an exception and threads; as someone
 // outside the group (the same image with no access map beside it), the plain line saying what is missing, while a
-// static program runs as before. Skipped without gcc and g++, blink, the staged root, or an image built with it
+// static program runs as before; and a Linux program held to the personality's reach (files, programs, processes and
+// sockets outside it not there for it). Skipped without gcc and g++, blink, the staged root, or an image built with it
 // (pnpm ports linux-root, then pnpm image). Then the programs the root carries, run from the image: man, htop in a
 // pseudo-terminal, gcc compiling and linking a C program; and an Xlib and Xft client built by the root's own gcc,
 // run in a whole stack with the Wimp against Xossys (xstart), its window's pixels read back as the page would show them.
@@ -65,12 +66,38 @@ describe.skipIf(!built)("the staged root", () => {
     }
   });
 });
+// What a Linux program tries, each argument an operation on a path or a pid: r read, w write, x start (its exit status, or
+// 100 and errno), k signal 0, c connect to a Unix socket. Each prints its result, a negated errno where it failed.
+const PROBE = `#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#include <unistd.h>
+int main(int argc, char **argv) {
+  for (int i = 1; i < argc; i++) {
+    const char *a = argv[i] + 2; int r = 0, fd;
+    switch (argv[i][0]) {
+    case 'r': case 'w': fd = open(a, argv[i][0] == 'r' ? O_RDONLY : O_WRONLY | O_CREAT | O_TRUNC, 0644); r = fd < 0 ? -errno : close(fd); break;
+    case 'x': { pid_t p = fork(); if (!p) { execl(a, a, (char *)0); _exit(100 + errno); } int st; waitpid(p, &st, 0); r = WEXITSTATUS(st); break; }
+    case 'k': r = kill(atoi(a), 0) < 0 ? -errno : 0; break;
+    case 'c': { struct sockaddr_un u = { .sun_family = AF_UNIX }; strcpy(u.sun_path, a); fd = socket(AF_UNIX, SOCK_STREAM, 0); r = connect(fd, (struct sockaddr *)&u, sizeof u) < 0 ? -errno : 0; close(fd); break; }
+    }
+    printf("%c %s %d\\n", argv[i][0], a, r);
+  }
+  return 0;
+}
+`;
 
 describe.skipIf(!inImage || !have("gcc") || !have("g++"))("x86-64 programs linked with glibc, on the whole stack", () => {
   let dir = "";
   const run = (args: string[], img?: string): Promise<{ code: number; text: string }> =>
     new Promise((done) => {
-      execFile("node", [main, "run", "--no-cache", ...(img ? ["--image", img] : []), "--mount", `${dir}:/x86`, ...args], { timeout: 120_000 }, (e, stdout, stderr) =>
+      execFile("node", [main, "run", "--no-cache", ...(img ? ["--image", img] : []), "--mount", `${dir}:/tmp/x86`, ...args], { timeout: 120_000 }, (e, stdout, stderr) =>
         done({ code: e ? (typeof e.code === "number" ? e.code : -1) : 0, text: stdout + stderr }));
     });
 
@@ -78,7 +105,8 @@ describe.skipIf(!inImage || !have("gcc") || !have("g++"))("x86-64 programs linke
     dir = mkdtempSync(join(tmpdir(), "linux-root-"));
     writeFileSync(join(dir, "c.c"), C);
     writeFileSync(join(dir, "cxx.cc"), CXX);
-    for (const [cc, args] of [["gcc", ["-O2", "-o", "c", "c.c", "-lm", "-l:libz.so.1"]], ["g++", ["-O2", "-pthread", "-o", "cxx", "cxx.cc"]], ["gcc", ["-O2", "-static", "-DSTATIC", "-o", "static", "c.c", "-lm"]]] as const) {
+    writeFileSync(join(dir, "probe.c"), PROBE);
+    for (const [cc, args] of [["gcc", ["-O1", "-static", "-o", "probe", "probe.c"]], ["gcc", ["-O2", "-o", "c", "c.c", "-lm", "-l:libz.so.1"]], ["g++", ["-O2", "-pthread", "-o", "cxx", "cxx.cc"]], ["gcc", ["-O2", "-static", "-DSTATIC", "-o", "static", "c.c", "-lm"]]] as const) {
       const r = spawnSync(cc, [...args], { cwd: dir, encoding: "utf8" });
       if (r.status !== 0) throw new Error(r.stderr);
     }
@@ -88,25 +116,36 @@ describe.skipIf(!inImage || !have("gcc") || !have("g++"))("x86-64 programs linke
   afterAll(() => { if (dir) rmSync(dir, { recursive: true, force: true }); });
 
   it("runs a C program and a C++ one as a member of the group linux, by blink and by their own paths", async () => {
-    expect(await run(["/usr/bin/blink", "/x86/c"])).toEqual({ code: 0, text: "C: sqrt 1.4142, zlib 1.3.1, locale C.UTF-8\n" });
-    expect(await run(["/bin/sh", "-c", "cd /x86 && ./cxx"])).toEqual({ code: 0, text: "C++: caught, threads 10\n" });
+    expect(await run(["/usr/bin/blink", "/tmp/x86/c"])).toEqual({ code: 0, text: "C: sqrt 1.4142, zlib 1.3.1, locale C.UTF-8\n" });
+    expect(await run(["/bin/sh", "-c", "cd /tmp/x86 && ./cxx"])).toEqual({ code: 0, text: "C++: caught, threads 10\n" });
   }, 120_000);
 
   it("is not there for someone outside the group: a program started by its path says whose it is, and blink says plainly what is missing", async () => {
     // (The personality is the group's members' alone: by its own path a program is refused, static or not.)
-    expect(await run(["/x86/cxx"], join(dir, "img"))).toEqual({ code: 126, text: "/x86/cxx: Linux x86-64 programs are for members of the group linux\n" });
-    expect(await run(["/x86/static"], join(dir, "img"))).toEqual({ code: 126, text: "/x86/static: Linux x86-64 programs are for members of the group linux\n" });
-    expect(await run(["/usr/bin/blink", "/x86/cxx"], join(dir, "img"))).toEqual({ code: 127, text: "/x86/cxx: needs Linux's system files, which are in /usr/systems/linux for members of the group linux\n" });
-    // (Blink itself is an ordinary program. Its setlocale finds no C.UTF-8 without the root: glibc reads locales from files.)
-    expect(await run(["/usr/bin/blink", "/x86/static"], join(dir, "img"))).toEqual({ code: 0, text: "C: sqrt 1.4142, zlib none, locale none\n" });
+    expect(await run(["/tmp/x86/cxx"], join(dir, "img"))).toEqual({ code: 126, text: "/tmp/x86/cxx: Linux x86-64 programs are for members of the group linux\n" });
+    expect(await run(["/tmp/x86/static"], join(dir, "img"))).toEqual({ code: 126, text: "/tmp/x86/static: Linux x86-64 programs are for members of the group linux\n" });
+    expect(await run(["/usr/bin/blink", "/tmp/x86/cxx"], join(dir, "img"))).toEqual({ code: 127, text: "/tmp/x86/cxx: needs Linux's system files, which are in /usr/systems/linux for members of the group linux\n" });
+    // (Blink itself runs for anyone, held to the personality's reach (program-for-all). Its setlocale finds no C.UTF-8 without the root: glibc reads locales from files.)
+    expect(await run(["/usr/bin/blink", "/tmp/x86/static"], join(dir, "img"))).toEqual({ code: 0, text: "C: sqrt 1.4142, zlib none, locale none\n" });
+  }, 120_000);
+
+  it("is held to its personality's reach: files, programs, processes and sockets outside it are not there for it", async () => {
+    // (Started by bash, which stays unconfined: OSSys's own files, a program of OSSys's copied where Linux's may see it, a
+    // listener of OSSys's own Python outside the X display's directory.)
+    const listen = `/bin/python -c 'import socket, time; s = socket.socket(socket.AF_UNIX); s.bind("/tmp/n.sock"); s.listen(); time.sleep(60)' &`;
+    const r = await run(["/bin/bash", "-c", `cp /bin/true /tmp/x86/native; mkdir -p '/home/!Boot'; echo '{}' > '/home/!Boot/Boot.json'; ${listen} until [ -S /tmp/n.sock ]; do sleep 0.1; done
+      /tmp/x86/probe r:/etc/motd r:/apps/Utilities w:'/home/!Boot/Boot.json' w:/home/mine r:/usr/systems/linux/etc/ld.so.cache x:/tmp/x86/native k:$$ c:/tmp/n.sock; kill %1; head -c 0 /etc/motd && echo bash reads`]);
+    // (ENOENT, EROFS, EACCES as 100 + 13, ESRCH, ECONNREFUSED; bash's pid is anything above 1.)
+    expect(r.code).toBe(0);
+    expect(r.text).toMatch(/^r \/etc\/motd -2\nr \/apps\/Utilities -2\nw \/home\/!Boot\/Boot\.json -30\nw \/home\/mine 0\nr \/usr\/systems\/linux\/etc\/ld\.so\.cache 0\nx \/tmp\/x86\/native 113\nk [2-9]\d* -3\nc \/tmp\/n\.sock -111\nbash reads\n$/);
   }, 120_000);
 });
 
-/** `ossys run` of the image as built, with `dir` at /x86 and the root's programs on PATH after OSSys's own. */
+/** `ossys run` of the image as built, with `dir` at /tmp/x86 and the root's programs on PATH after OSSys's own. */
 const inRoot = (dir: string, script: string, timeout = 300_000): Promise<{ code: number; text: string; ms: number }> =>
   new Promise((done) => {
     const t = Date.now();
-    execFile("node", [main, "run", "--no-cache", "--mount", `${dir}:/x86`, "/bin/bash", "-c", `export PATH=/bin:/usr/bin:/usr/systems/linux/usr/bin; cd /x86 && ${script}`],
+    execFile("node", [main, "run", "--no-cache", "--mount", `${dir}:/tmp/x86`, "/bin/bash", "-c", `export PATH=/bin:/usr/bin:/usr/systems/linux/usr/bin; cd /tmp/x86 && ${script}`],
       { timeout }, (e, stdout, stderr) => done({ code: e ? (typeof e.code === "number" ? e.code : -1) : 0, text: stdout + stderr, ms: Date.now() - t }));
   });
 
@@ -176,7 +215,7 @@ describe.skipIf(!inImage || !existsSync(new URL("usr/bin/Xossys", x11)))("an X c
     const lib = (n: string) => new URL(`usr/lib/x86_64-linux-gnu/${n}`, `file://${staged}`);
     const files: Record<string, URL> = {
       ...systemFiles(), ...filesOf(new URL("usr/", x11), "usr"),
-      "usr/bin/blink": new URL("usr/bin/blink", out),
+      "usr/bin/blink": new URL("usr/bin/blink", out), "usr/lib/personalities/linux-x86_64.json": new URL("usr/lib/personalities/linux-x86_64.json", out),
       "usr/systems/linux/lib64/ld-linux-x86-64.so.2": new URL("lib64/ld-linux-x86-64.so.2", `file://${staged}`),
       "usr/systems/linux/etc/ld.so.cache": new URL("etc/ld.so.cache", `file://${staged}`),
       ...Object.fromEntries(XLIBS.map((n) => [`usr/systems/linux/usr/lib/x86_64-linux-gnu/${n}`, lib(n)])),

@@ -135,8 +135,8 @@ describe.skipIf(!built || !have("gcc"))("apt, against an archive made here", () 
   // What the script printed: its output, its errors, and both (output first).
   const run = (script: string, img?: string): Promise<{ code: number; out: string; err: string; text: string }> =>
     new Promise((done) => {
-      const env = "export HOME=/w/home OSSYS_APT_ARCHIVE=/w/archive OSSYS_APT_KEY=/w/key.asc;";
-      execFile("node", [main, "run", "--no-cache", ...(img ? ["--image", img] : []), "--mount", `${dir}:/w`, "/bin/sh", "-c", env + script], { timeout: 180_000 }, (e, stdout, stderr) =>
+      const env = "export HOME=/tmp/w/home OSSYS_APT_ARCHIVE=/tmp/w/archive OSSYS_APT_KEY=/tmp/w/key.asc;";
+      execFile("node", [main, "run", "--no-cache", ...(img ? ["--image", img] : []), "--mount", `${dir}:/tmp/w`, "/bin/sh", "-c", env + script], { timeout: 180_000 }, (e, stdout, stderr) =>
         done({ code: e ? (typeof e.code === "number" ? e.code : -1) : 0, out: stdout, err: stderr, text: stdout + stderr }));
     });
   const linux = (p: string) => join(dir, "home/linux", p);
@@ -188,7 +188,7 @@ describe.skipIf(!built || !have("gcc"))("apt, against an archive made here", () 
   afterAll(() => { if (dir) rmSync(dir, { recursive: true, force: true }); });
 
   it("refuses an index not signed by the key it trusts, and takes one that is", async () => {
-    const forged = await run("OSSYS_APT_ARCHIVE=/w/forged apt update");
+    const forged = await run("OSSYS_APT_ARCHIVE=/tmp/w/forged apt update");
     expect(forged.code).toBe(100);
     expect(forged.text).toContain("is not signed by Debian's archive key for trixie: refused");
     expect(existsSync(linux("var/lib/apt/packages.idx"))).toBe(false);
@@ -280,7 +280,7 @@ describe.skipIf(!built || !FULL || !(await online()))("[internet] apt against De
   it("updates from the snapshot, installs tree and runs it", async () => {
     const dir = mkdtempSync(join(tmpdir(), "apt-net-"));
     try {
-      const r = await new Promise<string>((done) => execFile("node", [main, "run", "--no-cache", "--mount", `${dir}:/w`, "/bin/sh", "-c", "export HOME=/w; apt update && apt install -y tree && mkdir -p /tmp/t/a && ~/linux/usr/bin/tree /tmp/t"], { timeout: 600_000 }, (_e, so, se) => done(so + se)));
+      const r = await new Promise<string>((done) => execFile("node", [main, "run", "--no-cache", "--mount", `${dir}:/tmp/w`, "/bin/sh", "-c", "export HOME=/tmp/w; apt update && apt install -y tree && mkdir -p /tmp/t/a && ~/linux/usr/bin/tree /tmp/t"], { timeout: 600_000 }, (_e, so, se) => done(so + se)));
       expect(r).toMatch(/\d{5} packages, Debian 13 \(trixie\) amd64/);
       expect(r).toMatch(/\/tmp\/t\n(`--|└──) a\n/); // (ASCII without a UTF-8 locale)
     } finally { rmSync(dir, { recursive: true, force: true }); }
