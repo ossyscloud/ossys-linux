@@ -56,8 +56,10 @@ fetched only when read):
   manual pages or pkg-config files, nor Xft's or FreeType's headers;
 - fontconfig's cache of the image's fonts in Debian's fontconfig's format
   (`usr/lib/fontconfig/cache`), made at build by the build machine's
-  `fc-cache` when it is fontconfig 2.15, so that an X program's first start in
-  a session does not scan the fonts;
+  `fc-cache`, which must be fontconfig 2.15 as the root's is (the base's
+  `scripts/setup-dev.sh` installs it; the recipe stops when the fonts are
+  there and it is not, unless `OSSYS_LINUX_NO_FONT_CACHE=1`), so that an X
+  program's first start in a session does not scan the fonts;
 - manual pages: those of the programs above, the Linux manual pages
   (`manpages`, `manpages-dev`: the system calls and the C library), and those
   of the programs OSSys has of its own (coreutils, grep, sed, find, tar,

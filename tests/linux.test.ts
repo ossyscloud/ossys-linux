@@ -145,12 +145,16 @@ describe.skipIf(!inImage || !have("gcc") || !have("g++"))("x86-64 programs linke
 
   it("starts OSSys's own programs in /bin and /usr/bin, which are held to the same reach as the Linux program that started them", async () => {
     // (A Linux program's shell commands: OSSys's sh, sed, cat, ls, env and kill, each started confined as linux-x86_64. They
-    // see what the Linux program sees and no more: not /etc/motd or /apps, not the bash outside, not a program elsewhere.)
+    // see what the Linux program sees and no more: not /etc/motd or /apps, not the bash outside, not a program elsewhere.
+    // vim finds its runtime files (without them "syntax on" fails), and git makes a repository with OSSys's settings
+    // (/etc/gitconfig: the branch main, no template directory, so no warning that the templates are missing).)
     const r = await run(["/bin/bash", "-c", `cp /bin/true /tmp/x86/native; /tmp/x86/probe 's:echo hi | sed s/hi/ho/' 's:/usr/bin/env -i /bin/ls /' 's:cat /etc/motd 2>/dev/null' \
-      's:ls /apps 2>/dev/null' 's:head -c 0 /usr/systems/linux/etc/ld.so.cache' "s:kill -0 $$ 2>/dev/null" 's:/tmp/x86/native 2>/dev/null'; head -c 0 /etc/motd && echo bash reads`]);
+      's:ls /apps 2>/dev/null' 's:head -c 0 /usr/systems/linux/etc/ld.so.cache' "s:kill -0 $$ 2>/dev/null" 's:/tmp/x86/native 2>/dev/null' \
+      's:vim -es -c "syntax on" -c q' 's:git init -q /tmp/x86/g && git -C /tmp/x86/g symbolic-ref HEAD'; head -c 0 /etc/motd && echo bash reads`]);
     expect(r.code).toBe(0);
     expect(r.text).toMatch(new RegExp(`^${["ho", "s echo hi \\| sed s/hi/ho/ 0", "bin", "dev", "etc", "home", "proc", "tmp", "usr", "s /usr/bin/env -i /bin/ls / 0", "s cat /etc/motd 2>/dev/null 1",
-      "s ls /apps 2>/dev/null 2", "s head -c 0 /usr/systems/linux/etc/ld\\.so\\.cache 0", "s kill -0 [2-9]\\d* 2>/dev/null 1", "s /tmp/x86/native 2>/dev/null 126", "bash reads\n"].join("\n")}$`));
+      "s ls /apps 2>/dev/null 2", "s head -c 0 /usr/systems/linux/etc/ld\\.so\\.cache 0", "s kill -0 [2-9]\\d* 2>/dev/null 1", "s /tmp/x86/native 2>/dev/null 126",
+      's vim -es -c "syntax on" -c q 0', "refs/heads/main", "s git init -q /tmp/x86/g && git -C /tmp/x86/g symbolic-ref HEAD 0", "bash reads\n"].join("\n")}$`));
   }, 120_000);
 });
 

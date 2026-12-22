@@ -34,6 +34,21 @@ fontdirs=$(sed -n 's|^ *<dir>\(/usr/share/fonts/[^<]*\)</dir>.*|\1|p' "$out/etc/
 fontfiles=$(for d in $fontdirs; do [ -d "$out$d" ] && find "$out$d" -type f; done | sort)
 up_to_date linux-root "$here/packages.lock" "$here"/tools/*.ts $( [ -n "$fontdirs" ] && echo "$out/etc/fonts/fonts.conf") $fontfiles \
   && [ -f "$stage/usr/share/doc/PACKAGES" ] && exit 0
+# The cache's format is its fontconfig version's, so the build machine's fc-cache must be the root's (packages.lock's
+# libfontconfig1: 2.15), which scripts/setup-dev.sh installs. With the fonts there and no such fc-cache the recipe
+# stops, before fetching anything (an up-to-date root is left as it is), unless OSSYS_LINUX_NO_FONT_CACHE=1 says to
+# build the root without the cache.
+fc_want=$(awk '$1 == "libfontconfig1" { split($2, v, "."); print v[1] "." v[2] }' "$here/packages.lock")
+fc_cache=""
+if [ -n "$fontfiles" ] && [ "${OSSYS_LINUX_NO_FONT_CACHE:-}" != 1 ]; then
+  fc_have=$(fc-cache --version 2>&1 | sed -n 's/^fontconfig version \([0-9]*\.[0-9]*\)\..*/\1/p')
+  if [ "$fc_have" != "$fc_want" ]; then
+    echo "linux-root: the font cache needs the build machine's fc-cache of fontconfig $fc_want (the root's), and it has ${fc_have:-none}:" \
+      "install it (scripts/setup-dev.sh does), or set OSSYS_LINUX_NO_FONT_CACHE=1 to build the root without the cache" >&2
+    exit 1
+  fi
+  fc_cache=1
+fi
 
 snapshot=$(awk '$1 == "snapshot" { print $2 }' "$here/packages.lock")
 archive="https://snapshot.debian.org/archive/debian/$snapshot"
@@ -205,8 +220,10 @@ CONF
 # root at the same path. Made by the build machine's fc-cache, which must be fontconfig 2.15 too (the format is the
 # version's), over a copy of the fonts at their image paths (--sysroot: the cache names them without it), each
 # directory given the time 0 and SOURCE_DATE_EPOCH=0, as the image gives every directory 0 (HTTPFS) and fontconfig
-# takes a cache whose recorded time differs as stale. Left out, with a line, without the fonts or such an fc-cache.
-if [ -n "$fontdirs" ] && fc-cache --version 2>&1 | grep -q ' 2\.15\.'; then
+# takes a cache whose recorded time differs as stale. Left out, with a line, without the fonts (no fonts.conf in out/:
+# the ossys-lgpl component absent) or when OSSYS_LINUX_NO_FONT_CACHE=1; with the fonts and the wrong fc-cache the
+# recipe has stopped above.
+if [ -n "$fc_cache" ]; then
   fc="$work/fontconfig"; mkdir -p "$fc/etc/fonts"
   { echo '<?xml version="1.0"?>'; echo '<fontconfig>'
     for d in $fontdirs; do [ -d "$out$d" ] && mkdir -p "$fc$(dirname "$d")" && cp -a "$out$d" "$fc$d" && echo "  <dir>$d</dir>"; done
@@ -216,7 +233,8 @@ if [ -n "$fontdirs" ] && fc-cache --version 2>&1 | grep -q ' 2\.15\.'; then
   mkdir -p "$stage/usr/lib/fontconfig/cache"
   cp "$fc"/usr/lib/fontconfig/cache/*-le64.cache-9 "$fc/usr/lib/fontconfig/cache/CACHEDIR.TAG" "$stage/usr/lib/fontconfig/cache/"
 else
-  echo "linux-root: no font cache (needs OSSys's fonts.conf in out/ and the build machine's fc-cache of fontconfig 2.15)" >&2
+  if [ -n "$fontfiles" ]; then echo "linux-root: no font cache (OSSYS_LINUX_NO_FONT_CACHE=1)" >&2
+  else echo "linux-root: no font cache (no fonts named by OSSys's fonts.conf in out/)" >&2; fi
 fi
 node "$here/tools/ldcache.ts" "$stage" >/dev/null
 install -m 644 "$work/PACKAGES" "$stage/usr/share/doc/PACKAGES"
