@@ -21,8 +21,11 @@ Debian's packages
     The recipe fetches the Debian 13 (trixie) amd64 packages named in
     ports/linux-root/packages.lock from one dated snapshot of Debian's archive
     on snapshot.debian.org, checks each by SHA-256, and stages part of each,
-    unchanged (its shared libraries; of libc-bin, the C.UTF-8 locale; of
-    tzdata, the zone files), for
+    unchanged (of a library, its shared libraries; of libc-bin, the C.UTF-8
+    locale; of tzdata, the zone files; of man-db, groff, htop, gcc, binutils
+    and glibc's and Linux's headers, the programs and their files but the
+    documentation; of the packages PACKAGES lists at its end, the manual
+    pages alone), for
     the image's /usr/systems/linux. They are under their own licences, among
     them the GNU Lesser General Public License (the GNU C Library), the GNU
     General Public License version 3 with the GCC Runtime Library Exception
@@ -33,7 +36,17 @@ Debian's packages
     domain, and the licences of zlib, bzip2, xz, Zstandard, LZ4, xxHash,
     libffi, libuuid, libxcrypt, ncurses, readline (GPL-3.0-or-later), PCRE2,
     SQLite (public domain), libselinux, libacl, libattr, libcap, nghttp2,
-    nghttp3, libpsl, libssh2, brotli, Cyrus SASL and p11-kit. Each package's licence goes with it into the image, as
+    nghttp3, libpsl, libssh2, brotli, Cyrus SASL and p11-kit; and, for the programs
+    and the X libraries, the GNU General Public License version 3 or later
+    (GCC, binutils, groff, gdbm), version 2 or later (man-db, libpipeline,
+    htop), the GNU Lesser General Public License (MPFR, MPC, libseccomp), the
+    MIT licences of ISL and Jansson, libuchardet's MPL-1.1/GPL/LGPL choice, the
+    Linux kernel's headers (GPL-2.0 with the syscall note), the MIT/X11
+    licences of Xlib, libxcb, libXau, libXdmcp and the X extensions, Xft and
+    fontconfig, FreeType's FTL (or GPL-2.0), libpng's licence, and the
+    licences of the manual pages (those of the Linux man-pages project, and
+    of each program they describe). Each package's licence goes with it into
+    the image, as
     /usr/systems/linux/usr/share/doc/<package>/copyright (Debian's own file,
     which says which licence covers what).
 

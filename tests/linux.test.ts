@@ -5,13 +5,16 @@
 // program using libm, zlib and the C.UTF-8 locale, and a C++ one with iostream, an exception and threads; as someone
 // outside the group (the same image with no access map beside it), the plain line saying what is missing, while a
 // static program runs as before. Skipped without gcc and g++, blink, the staged root, or an image built with it
-// (pnpm ports linux-root, then pnpm image).
+// (pnpm ports linux-root, then pnpm image). Then the programs the root carries, run from the image: man, htop in a
+// pseudo-terminal, gcc compiling and linking a C program; and an Xlib and Xft client built by the root's own gcc,
+// run in a whole stack with the Wimp against Xossys (xstart), its window's pixels read back as the page would show them.
 import { execFile, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { out, root } from "@ossys/test-kit";
+import { bootStack, out, root, surfaceOf, type Stack } from "@ossys/test-kit";
+import { filesOf, page, systemFiles, wait } from "@ossys/test-kit/checkpoint";
 
 const staged = new URL(".cache/ports/systems/linux/", root).pathname;
 const image = new URL(".cache/img/", root).pathname;
@@ -97,4 +100,114 @@ describe.skipIf(!inImage || !have("gcc") || !have("g++"))("x86-64 programs linke
     // (Blink itself is an ordinary program. Its setlocale finds no C.UTF-8 without the root: glibc reads locales from files.)
     expect(await run(["/usr/bin/blink", "/x86/static"], join(dir, "img"))).toEqual({ code: 0, text: "C: sqrt 1.4142, zlib none, locale none\n" });
   }, 120_000);
+});
+
+/** `ossys run` of the image as built, with `dir` at /x86 and the root's programs on PATH after OSSys's own. */
+const inRoot = (dir: string, script: string, timeout = 300_000): Promise<{ code: number; text: string; ms: number }> =>
+  new Promise((done) => {
+    const t = Date.now();
+    execFile("node", [main, "run", "--no-cache", "--mount", `${dir}:/x86`, "/bin/bash", "-c", `export PATH=/bin:/usr/bin:/usr/systems/linux/usr/bin; cd /x86 && ${script}`],
+      { timeout }, (e, stdout, stderr) => done({ code: e ? (typeof e.code === "number" ? e.code : -1) : 0, text: stdout + stderr, ms: Date.now() - t }));
+  });
+
+// (A program in a pseudo-terminal, given q once it has drawn what `until` names: what it wrote, and how it ended.)
+const DRIVE = `import os, pty, select, sys, time
+pid, fd = pty.fork()
+if pid == 0:
+    os.environ["TERM"] = "xterm"
+    os.execv(sys.argv[2], sys.argv[2:])
+out, t, sent = b"", time.time(), False
+while time.time() - t < 60:
+    if select.select([fd], [], [], 0.2)[0]:
+        try: b = os.read(fd, 65536)
+        except OSError: break
+        if not b: break
+        out += b
+    if not sent and sys.argv[1].encode() in out:
+        time.sleep(0.5); os.write(fd, b"q"); sent = True
+print("drew" if sent else "did not draw", "ended", os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
+`;
+
+describe.skipIf(!inImage)("the programs in the root", () => {
+  let dir = "";
+  beforeAll(() => {
+    dir = mkdtempSync(join(tmpdir(), "linux-tools-"));
+    writeFileSync(join(dir, "hello.c"), '#include <stdio.h>\nint main(void) { printf("hello from gcc %d\\n", __GNUC__); return 0; }\n');
+    writeFileSync(join(dir, "drive.py"), DRIVE);
+  });
+  afterAll(() => { if (dir) rmSync(dir, { recursive: true, force: true }); });
+
+  it("man shows a page (groff formats it), htop draws its screen in a pseudo-terminal and ends at q", async () => {
+    const man = await inRoot(dir, "man ls | head -n 4");
+    expect(man.text).toMatch(/^LS\(1\) +User Commands +LS\(1\)\n\nNAME\n +ls - list directory contents\n$/);
+    expect(await inRoot(dir, "/bin/python drive.py 'Load average' /usr/systems/linux/usr/bin/htop")).toMatchObject({ code: 0, text: "drew ended 0\n" });
+  }, 300_000);
+
+  it("gcc compiles and links a C program, which runs", async () => {
+    const r = await inRoot(dir, "gcc -O2 -o hello hello.c && ./hello");
+    expect(r).toMatchObject({ code: 0, text: "hello from gcc 14\n" });
+    console.log(`  gcc -O2 hello.c and running it: ${(r.ms / 1000).toFixed(1)} s (the ossys command's own start included)`);
+  }, 300_000);
+});
+
+// The X client's own declarations (the root has Xlib's and Xft's libraries, not their headers).
+const XCLIENT = readFileSync(new URL("xclient.c", import.meta.url), "utf8");
+const x11 = new URL(".cache/ports/x11/root/", root);
+// The client's libraries (what each names, closed), by their sonames, as the root's ld.so.cache has them.
+const XLIBS = ["libc.so.6", "libm.so.6", "libX11.so.6", "libxcb.so.1", "libXau.so.6", "libXdmcp.so.6", "libXft.so.2", "libXrender.so.1", "libfontconfig.so.1",
+  "libfreetype.so.6", "libexpat.so.1", "libz.so.1", "libbz2.so.1.0", "libpng16.so.16", "libbrotlidec.so.1", "libbrotlicommon.so.1"];
+
+describe.skipIf(!inImage || !existsSync(new URL("usr/bin/Xossys", x11)))("an X client built by the root's gcc, against Xossys", () => {
+  let dir = "";
+  const stacks: Stack[] = [];
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), "linux-x-"));
+    writeFileSync(join(dir, "xclient.c"), XCLIENT);
+    const r = await inRoot(dir, "gcc -O1 -o xclient xclient.c -l:libX11.so.6 -l:libXft.so.2 -l:libfontconfig.so.1");
+    if (r.code !== 0) throw new Error(r.text);
+    console.log(`  gcc -O1 xclient.c, linked with Xlib and Xft: ${(r.ms / 1000).toFixed(1)} s`);
+  }, 300_000);
+  afterAll(() => {
+    for (const s of stacks) for (const p of s.kernel.processes()) if (p.running) s.kernel.signal(p.pid, 9);
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("opens a window and draws in it, with Xlib and with Xft's text in one of OSSys's fonts", async () => {
+    const lib = (n: string) => new URL(`usr/lib/x86_64-linux-gnu/${n}`, `file://${staged}`);
+    const files: Record<string, URL> = {
+      ...systemFiles(), ...filesOf(new URL("usr/", x11), "usr"),
+      "usr/bin/blink": new URL("usr/bin/blink", out),
+      "usr/systems/linux/lib64/ld-linux-x86-64.so.2": new URL("lib64/ld-linux-x86-64.so.2", `file://${staged}`),
+      "usr/systems/linux/etc/ld.so.cache": new URL("etc/ld.so.cache", `file://${staged}`),
+      ...Object.fromEntries(XLIBS.map((n) => [`usr/systems/linux/usr/lib/x86_64-linux-gnu/${n}`, lib(n)])),
+      "etc/fonts/fonts.conf": new URL("etc/fonts/fonts.conf", out),
+      "usr/share/fonts/dejavu/DejaVuSans.ttf": new URL("usr/share/fonts/dejavu/DejaVuSans.ttf", out),
+      "tmp/xclient": new URL(`file://${dir}/xclient`),
+    };
+    const s = await bootStack(files, {}, { mounts: "/=memfs /dev=devfs /proc=procfs" });
+    stacks.push(s);
+    const loaded = await s.kernel.load("wimp");
+    if (!loaded.ok) throw new Error(`could not load the Wimp: ${loaded.error}`);
+    const stop = page(s);
+    try {
+      s.host.type("/usr/bin/xstart /usr/bin/blink /tmp/xclient\r");
+      await wait(() => s.host.output().includes("drawn, font "), "the client did not draw", s, 120_000);
+      expect(s.host.output()).toContain("drawn, font DejaVu Sans\n");
+      const open = s.host.displayed.findLast((c) => c.type === "window-open" && (c as { title?: string }).title === "linux-x") as { id: number } | undefined;
+      expect(open, "a desktop window for the X window").toBeDefined();
+      // (What the server has presented of the window: the red rectangle, and Xft's dark glyphs on white beside it.)
+      let pixel: (x: number, y: number) => number = () => -1;
+      await wait(() => {
+        const at = s.host.displayed.findLast((c) => c.type === "surface-attach" && (c as { id?: number }).id === open!.id) as { buffer?: SharedArrayBuffer | null } | undefined;
+        const surface = at?.buffer ? surfaceOf(at.buffer) : null;
+        if (!surface) return false;
+        pixel = (x, y) => { const i = (y * surface.width + x) * 4, p = surface.pixels; return (p[i]! << 16) | (p[i + 1]! << 8) | p[i + 2]!; };
+        return pixel(40, 30) === 0xff0000;
+      }, "the red rectangle is not shown", s, 30_000);
+      let dark = 0;
+      for (let y = 10; y < 60; y++) for (let x = 85; x < 235; x++) if ((pixel(x, y) & 0xff) < 0x60 && pixel(x, y) >> 16 < 0x60) dark++;
+      expect(dark, "Xft's text").toBeGreaterThan(100);
+      expect(pixel(200, 90)).toBe(0xffffff);
+    } finally { stop(); }
+  }, 240_000);
 });

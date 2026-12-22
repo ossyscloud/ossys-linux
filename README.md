@@ -21,7 +21,8 @@ group `linux`. It builds on the base.
 
 Debian's own binaries, unchanged, as Debian lays them out (merged `/usr`:
 `lib` and `lib64` are links to `usr/lib` and `usr/lib64`, and the loader is
-`/lib64/ld-linux-x86-64.so.2`), some 33 MiB in all (15 as served):
+`/lib64/ld-linux-x86-64.so.2`), some 133 MiB in all (67 as served, each file
+fetched only when read):
 
 - glibc's loader and libraries (`libc`, `libm`, `libmvec`, `libresolv`, the
   stubs `libpthread`, `libdl`, `librt`, `libutil`, `libanl`, and
@@ -36,6 +37,24 @@ Debian's own binaries, unchanged, as Debian lays them out (merged `/usr`:
   nghttp3, libidn2 and libunistring, libpsl, libssh2, brotli, OpenLDAP and
   SASL, Kerberos, and, through librtmp, GnuTLS with nettle, libtasn1 and
   p11-kit;
+- Xlib and what it links (libxcb, libXau, libXdmcp), the usual extensions
+  (Xext, Xrender, Xi, Xfixes, Xrandr, Xcursor), and Xft with FreeType,
+  fontconfig and libpng: an Xlib or Xft program runs against OSSys's X server
+  (Xossys) as it is. Xlib's locale tables and Compose files, and fontconfig's
+  configuration and fonts, are OSSys's own (`/usr/share/X11`,
+  `/etc/fonts/fonts.conf`, `/usr/share/fonts`), which Blink finds first;
+- programs, kept whole but for their documentation and translations: man-db
+  (`man`, `apropos`, `whatis`) with groff, htop, and gcc 14 (C; no C++) with
+  binutils 2.44, glibc's headers and static libraries and Linux's kernel
+  headers, so that a C program can be compiled, linked and run (`cc` is
+  `gcc`). Left out of them: link-time optimisation (`lto1`, `lto-dump`), the
+  sanitizers' run-time, gprofng, and groff's X previewer;
+- manual pages: those of the programs above, the Linux manual pages
+  (`manpages`, `manpages-dev`: the system calls and the C library), and those
+  of the programs OSSys has of its own (coreutils, grep, sed, find, tar,
+  bash, less, nano, vim, make, git, curl, ssh, tmux and more), from Debian's
+  packages of the same programs (their versions may differ a little from
+  OSSys's);
 - tzdata's zone files, `/usr/share/zoneinfo` (OSSys gives programs `TZ` as
   a POSIX rule, which needs none; a zone named in `TZ` is read there);
 - `/etc/ld.so.cache`, made at build, so the loader opens each library at
@@ -49,10 +68,21 @@ Debian's own binaries, unchanged, as Debian lays them out (merged `/usr`:
   version, for apt (below), which installs from the same snapshot and takes
   these as installed.
 
-Left out: programs (no shell, no coreutils), documentation but the copyright
-files, headers, static libraries, the character-set converters (`gconv`), the
-locales but C.UTF-8, the shared objects only glibc's tools and debuggers load,
-and anything for X or GUIs.
+Left out: programs other than those above (no shell, no coreutils: OSSys has
+its own), documentation but the copyright files and manual pages, the
+character-set converters (`gconv`), the locales but C.UTF-8, the shared
+objects only glibc's tools and debuggers load, GTK and OpenGL. strace and gdb
+are not here: both stand on `ptrace`, which Blink does not have (strace stops
+at `PTRACE_TRACEME: Function not implemented`); `blink -s -e prog` logs a
+program's system calls to standard error instead.
+
+The programs are in `/usr/systems/linux/usr/bin`. To run them by name, add it
+to `PATH` after OSSys's own directories (in `~/.bashrc`, with apt's line if
+you use apt):
+
+    export PATH="$PATH:$HOME/linux/usr/bin:/usr/systems/linux/usr/bin"
+
+man needs it too: it runs groff's `nroff` by name.
 
 ## How Blink finds it
 
@@ -149,7 +179,11 @@ match, removing, and the line for someone outside the group; one more test,
 with glibc, built at test time by the build machine's gcc and g++ and run by
 blink on the whole stack in Node, as a member of the group `linux` (a C
 program, and a C++ one with iostream, an exception and threads) and as someone
-outside it (the plain line; a static program runs as before). From a base
+outside it (the plain line; a static program runs as before); the root's
+programs (`man ls`, htop in a pseudo-terminal, gcc compiling and running a C
+program); and an Xlib and Xft client (`tests/xclient.c`) built by the root's
+gcc and run against Xossys in a stack with the Wimp, its window's pixels read
+back. From a base
 checkout, after `pnpm ports linux-root` and `pnpm image`:
 
     pnpm components check ossys-linux
