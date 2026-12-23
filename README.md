@@ -222,6 +222,21 @@ checkout, after `pnpm ports linux-root` and `pnpm image`:
 
     pnpm components check ossys-linux
 
+## Corresponding source
+
+Debian's binaries here are under their own licences, many of them the GNU GPL or LGPL.
+Their source is Debian's: the image's `/usr/systems/linux/usr/share/doc/PACKAGES` names,
+for each package, the exact Debian source package it was built from, as the address of
+its `.dsc` in the same dated snapshot of Debian's archive (the snapshot `packages.lock`
+names), beside which are the upstream sources and Debian's changes; the binaries are
+Debian's, unchanged. snapshot.debian.org is Debian's server, not the distributor's: whoever
+serves an image with this directory should keep a copy of those source packages and offer
+it from the same place, as GPL-3.0 section 6(d) asks of a distributor that relies on
+another's server to stay available, and as GPL-2.0 section 3 is met by equivalent access
+from the same place. The list is fixed by the snapshot, so the copy is made once for each
+`packages.lock`. What apt installs is fetched by the user from Debian's archive, and
+distributed by Debian, not by the site.
+
 ## Where it lives
 
 Its repository is named in the base's `components.json`
