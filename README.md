@@ -131,7 +131,10 @@ Linux program is one): in `/proc` only its processes, in `/dev/pts` only the
 terminals it made or its session took. Xossys knows their connections as
 confined and refuses them XTEST and synthetic key, button and motion events to
 windows not their own; they can still read other clients' windows. A static program still runs for anyone,
-held to the same reach. `docs/emulation.md` in the documentation and ADR 0098.
+held to the same reach. The confinement runs Linux programs apart from the
+rest of the system; it does not keep them from your files: all of `/home` but
+`!Boot` is theirs to read and write, as the owner decided on 24 Dec 2026.
+`docs/emulation.md` in the documentation and ADR 0098.
 
 ## apt: Debian's packages in your home
 
