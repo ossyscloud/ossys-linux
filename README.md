@@ -87,17 +87,15 @@ are not here: both stand on `ptrace`, which Blink does not have (strace stops
 at `PTRACE_TRACEME: Function not implemented`); `blink -s -e prog` logs a
 program's system calls to standard error instead.
 
-The programs are in `/usr/systems/linux/usr/bin`. That directory is not on
-`PATH` (since 24 Dec 2026, Env 1.1.7): a program of OSSys's own that searches
-`PATH`, as CMake does for `cc`, must not find Linux's. To run them by name, put
-it on `PATH` yourself, after OSSys's own directories so OSSys's programs win a
-clash, with a line in `~/.bashrc`:
-
-    export PATH="$PATH:/usr/systems/linux/usr/bin"
-
-man needs the line: it runs groff's `nroff`, a shell script, by name, and one
-found only through Blink's later root cannot be opened by OSSys's `sh` ("can't
-execute nroff"). With apt, add its line too:
+The programs are in `/usr/systems/linux/usr/bin`. For a member of the group
+`linux` it is on `PATH` already, after every directory of OSSys's own, so
+OSSys's programs win a clash (the Env module puts it there, since 22 Dec 2026;
+Env 1.1.8 again, after Env 1.1.7 left it off for a day). That matters for `cc`:
+OSSys has its own, `/usr/bin/cc` and `c++`, which are its compiler (the clang the
+llvm port installs), so CMake, make and `cc file.c` find that one, never
+Debian's gcc, which is here as `gcc` and `g++` alone. man needs the directory on
+`PATH`, as it runs groff's `nroff` by name. With apt, add its line to
+`~/.bashrc`:
 
     export PATH="$PATH:$HOME/linux/usr/bin"
 
