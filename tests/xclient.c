@@ -1,5 +1,6 @@
 /* An Xlib and Xft client with its own declarations (the root has the libraries, not their headers): a window,
-   a red rectangle, a line of text by Xft; prints what it drew and waits. */
+   a red rectangle, a line of text by Xft; then a key press sent to the root window, another client's, which Xossys
+   refuses a confined program (BadAccess, from SendEvent); prints what it drew and whether the key was refused, and waits. */
 #include <stdio.h>
 #include <unistd.h>
 typedef struct _XDisplay Display;
@@ -30,6 +31,12 @@ XftDraw *XftDrawCreate(Display *, Drawable, Visual *, Colormap);
 int XftColorAllocValue(Display *, Visual *, Colormap, const XRenderColor *, XftColor *);
 void XftDrawStringUtf8(XftDraw *, const XftColor *, XftFont *, int, int, const unsigned char *, int);
 int FcPatternGetString(void *, const char *, int, unsigned char **);
+typedef struct { int type; Display *display; unsigned long resourceid, serial; unsigned char error_code, request_code, minor_code; } XErrorEvent;
+typedef int (*XErrorHandler)(Display *, XErrorEvent *);
+XErrorHandler XSetErrorHandler(XErrorHandler);
+int XSendEvent(Display *, Window, int, long, XEvent *);
+static int refused;
+static int on_error(Display *d, XErrorEvent *e) { (void)d; if (e->error_code == 10 && e->request_code == 25) refused++; return 0; }
 
 int main(void) {
   Display *d = XOpenDisplay(NULL);
@@ -55,7 +62,12 @@ int main(void) {
     XftDrawStringUtf8(draw, &c, f, 90, 45, (const unsigned char *)"Hello", 5);
   }
   XSync(d, 0);
-  printf("drawn, font %s\n", family);
+  XSetErrorHandler(on_error);
+  XEvent key = { 0 };
+  key.type = 2; /* KeyPress */
+  XSendEvent(d, XDefaultRootWindow(d), 0, 0, &key);
+  XSync(d, 0);
+  printf("drawn, font %s; a key to another window %s\n", family, refused ? "refused" : "sent");
   fflush(stdout);
   for (;;) pause();
 }

@@ -262,7 +262,7 @@ describe.skipIf(!inImage || !existsSync(new URL("usr/bin/Xossys", x11)))("an X c
     if (dir) rmSync(dir, { recursive: true, force: true });
   });
 
-  it("opens a window and draws in it, with Xlib and with Xft's text in one of OSSys's fonts", async () => {
+  it("opens a window and draws in it, with Xlib and with Xft's text in one of OSSys's fonts; may not send another window a key", async () => {
     const lib = (n: string) => new URL(`usr/lib/x86_64-linux-gnu/${n}`, `file://${staged}`);
     const files: Record<string, URL> = {
       ...systemFiles(), ...filesOf(new URL("usr/", x11), "usr"),
@@ -282,7 +282,7 @@ describe.skipIf(!inImage || !existsSync(new URL("usr/bin/Xossys", x11)))("an X c
     try {
       s.host.type("/usr/bin/xstart /usr/bin/blink /tmp/xclient\r");
       await wait(() => s.host.output().includes("drawn, font "), "the client did not draw", s, 120_000);
-      expect(s.host.output()).toContain("drawn, font DejaVu Sans\n");
+      expect(s.host.output()).toContain("drawn, font DejaVu Sans; a key to another window refused\n");
       const open = s.host.displayed.findLast((c) => c.type === "window-open" && (c as { title?: string }).title === "linux-x") as { id: number } | undefined;
       expect(open, "a desktop window for the X window").toBeDefined();
       // (What the server has presented of the window: the red rectangle, and Xft's dark glyphs on white beside it.)

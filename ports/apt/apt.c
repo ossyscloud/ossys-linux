@@ -16,15 +16,29 @@
    for the links update-alternatives would make, which are read from the script, never run).
 
    Trust. The archive's InRelease is checked against Debian's archive signing key for trixie, compiled in (an
-   OpenPGP signature, RSA with SHA-256, verified here with OpenSSL's big numbers and digests); the index of packages
-   against the SHA-256 the signed InRelease gives it; each package against the SHA-256 the index gives it. Nothing
-   unverified is installed or kept.
+   OpenPGP signature, RSA with SHA-256, verified here with OpenSSL's big numbers and digests); its Date must not be
+   after the snapshot's time, nor its Valid-Until (if it has one) before it; the index of packages against the
+   SHA-256 the signed InRelease gives it, and it must list each of the system files' packages at the version the
+   system files have (so an older InRelease signed by the same key, of an older point release, is refused); each
+   package against the SHA-256 the index gives it. Each is checked in memory and used from the same bytes: nothing
+   is read again from a file after it was checked. Nothing unverified is installed.
 
    State, under the user's root: var/lib/apt/ holds the index (packages: one line a package, sorted; packages.idx:
    the names and where each line starts, which is all a run reads of it; provides and descriptions, read when
-   wanted), release (the snapshot the index is of), status (what is installed, how, and what it needs) and
-   info/<package>.list (each file it installed). etc/ld.so.cache is made as ldconfig would, for the system files'
-   libraries and the user's together. Downloaded packages are kept in /tmp/apt (not the home, which may be slow).
+   wanted), InRelease and Packages (as fetched: the signed text and the index it names), release (the snapshot the
+   index is of), status (what is installed, how, and what it needs) and info/<package>.list (each file it
+   installed). etc/ld.so.cache is made as ldconfig would, for the system files' libraries and the user's together.
+   Downloaded packages are kept in /tmp/apt (not the home, which may be slow).
+
+   Not trusted: all of that is in the user's home and /tmp, where every Linux program can write too. So the compact
+   index decides only what is listed, shown and chosen: before anything is fetched for an install, the kept InRelease
+   is verified again (signature, dates) and the kept Packages against it, and each chosen package's line must be
+   the one the verified Packages gives. A kept download is used only if its bytes have the SHA-256 the verified
+   index gives. Every path taken from a package, from the index or from apt's own state (a list's lines at remove)
+   must lie inside the root, and the root is walked a name at a time (openat with O_NOFOLLOW and O_DIRECTORY on
+   each), never through a link, for every file. (OSSys's directory descriptors stand for paths, not for the
+   directories, so the walk refuses a link that is there when it looks, not one put there between two steps; apt
+   is itself confined, as Linux programs are, so such a race gains nothing a Linux program has not already got.)
 
    Copyright (c) 2026, the OSSys authors. BSD-3-Clause. */
 #define _GNU_SOURCE
@@ -46,6 +60,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 #ifdef __wasm__
 #include <ossys/abi.h>
@@ -60,8 +75,18 @@ extern char **environ;
 #define CACHE "/tmp/apt"
 #define LIBDIR "usr/lib/x86_64-linux-gnu"
 
+/* The settings the tests give in the environment (an archive in a directory, a key of their own, another system
+   root or user's root) are read only by the test build (the recipe's apt-test, never in the image): the apt users
+   run takes Debian's archive and key whatever its environment says. */
+#ifdef OSSYS_APT_TESTING
+#define TEST_ENV(name) getenv(name)
+#else
+#define TEST_ENV(name) ((char *)NULL)
+#endif
+
 static const char *me = "apt";
-static const char *sysroot, *root, *state;  /* the system files; the user's root; root/var/lib/apt */
+static const char *sysroot, *root;  /* the system files; the user's root */
+static int rootfd = -1, statefd = -1, cachefd = -1; /* the user's root, its var/lib/apt and /tmp/apt, each walked to without a link */
 static int yes, simulate, with_recommends;
 
 /* ---- Small things ----------------------------------------------------------------------------------------- */
@@ -125,44 +150,110 @@ static void push(list *l, void *p) {
   l->v[l->n++] = p;
 }
 
-/* The whole of a file (with a zero after it), or NULL. */
-static char *slurp(const char *path, size_t *len) {
-  int fd = open(path, O_RDONLY | O_CLOEXEC);
-  if (fd < 0) return NULL;
+/* The whole of an open file from where it is (with a zero after it), or NULL. */
+static char *slurp_fd(int fd, size_t *len) {
+  struct stat st;
   buf b = { 0 };
+  if (!fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_size > 0 && (uint64_t)st.st_size < SIZE_MAX / 2) {
+    b.cap = (size_t)st.st_size + 1;
+    b.p = xmalloc(b.cap);
+  }
   char chunk[65536];
   ssize_t r;
-  while ((r = read(fd, chunk, sizeof chunk)) > 0) put(&b, chunk, (size_t)r);
-  close(fd);
+  while ((r = read(fd, chunk, sizeof chunk)) > 0 || (r < 0 && errno == EINTR))
+    if (r > 0) put(&b, chunk, (size_t)r);
   if (r < 0) { free(b.p); return NULL; }
   if (!b.p) b.p = xstrdup("");
+  b.p[b.n] = 0;
   if (len) *len = b.n;
   return b.p;
 }
 
-/* mkdir -p: 0, or -1. (A directory that is there may say EEXIST, or EBUSY for a mount point.) */
-static int mkdir1(const char *p) {
-  struct stat st;
-  return mkdir(p, 0755) && (stat(p, &st) || !S_ISDIR(st.st_mode)) ? -1 : 0;
-}
-static int mkdirs(const char *path) {
-  char *p = xstrdup(path);
-  int r = 0;
-  for (char *s = p + 1; *s && !r; s++)
-    if (*s == '/') {
-      *s = 0;
-      r = mkdir1(p);
-      *s = '/';
-    }
-  if (!r) r = mkdir1(p);
-  free(p);
-  return r;
+/* The whole of a file named by a trusted path (the system files', a test's archive), or NULL. */
+static char *slurp(const char *path, size_t *len) {
+  int fd = open(path, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return NULL;
+  char *d = slurp_fd(fd, len);
+  close(fd);
+  return d;
 }
 
-/* Writes a file whole, by a new name then renamed over the old. */
-static void spill(const char *path, const void *data, size_t len) {
-  char *tmp = fmt("%s.new", path);
-  int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+/* The whole of the regular file `name` in the directory `dir`, never through a link: NULL (errno) if it is not
+   one, or is not there. */
+static char *slurp_at(int dir, const char *name, size_t *len) {
+  int fd = dir < 0 ? -1 : openat(dir, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+  if (fd < 0) return NULL;
+  struct stat st;
+  char *d = NULL;
+  if (fstat(fd, &st)) {}
+  else if (!S_ISREG(st.st_mode)) errno = EINVAL;
+  else d = slurp_fd(fd, len);
+  int e = errno;
+  close(fd);
+  errno = e;
+  return d;
+}
+
+/* Whether a path apt keeps or acts on lies inside the root: relative, with no empty, "." or ".." name, no control
+   character (a line end or a tab would break apt's lists), and not too long. */
+static int inside(const char *p) {
+  if (!*p || *p == '/' || strlen(p) >= PATH_MAX) return 0;
+  for (const char *c = p; *c;) {
+    size_t n = strcspn(c, "/");
+    if (!n || (n == 1 && c[0] == '.') || (n == 2 && c[0] == '.' && c[1] == '.')) return 0;
+    for (size_t i = 0; i < n; i++)
+      if ((unsigned char)c[i] < 32 || c[i] == 127) return 0;
+    c += n;
+    if (*c == '/' && !*++c) return 0;
+  }
+  return 1;
+}
+
+/* The directory `rel` below the directory `base`, walked one name at a time from it, each opened with O_NOFOLLOW
+   and O_DIRECTORY, so that a link anywhere on the way is refused (ELOOP), and a file (ENOTDIR); with `make`, each
+   that is not there is made, and noted in `noted` ("path/", relative to base) when that is given. A descriptor, or
+   -1 (errno). Every file apt writes, removes or reads in the root is reached so, each time, from the root. */
+static int walk_dir(int base, const char *rel, int make, list *noted) {
+  int fd = base < 0 ? -1 : fcntl(base, F_DUPFD_CLOEXEC, 0);
+  for (const char *c = rel; fd >= 0 && *c;) {
+    size_t n = strcspn(c, "/");
+    if (!n) { c++; continue; }
+    char *name = strndup(c, n);
+    int next = openat(fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (next < 0 && errno == ENOENT && make) {
+      if (!mkdirat(fd, name, 0755) && noted) push(noted, fmt("%.*s/", (int)(c + n - rel), rel));
+      next = openat(fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    }
+    int e = errno;
+    free(name);
+    close(fd);
+    errno = e;
+    fd = next;
+    c += n;
+  }
+  return fd;
+}
+
+/* The directory holding `path` (inside the root, as `inside` has it) walked to from the root as walk_dir does, and
+   the last name of the path in *leaf: a descriptor, or -1 (errno). */
+static int parent_of(const char *path, const char **leaf, int make, list *noted) {
+  const char *s = strrchr(path, '/');
+  *leaf = s ? s + 1 : path;
+  if (!s) return walk_dir(rootfd, "", 0, NULL);
+  char *dir = strndup(path, (size_t)(s - path));
+  int fd = walk_dir(rootfd, dir, make, noted);
+  int e = errno;
+  free(dir);
+  errno = e;
+  return fd;
+}
+
+/* Writes a file whole into the directory `dir`, by a new name then renamed over the old (a link there is replaced,
+   never followed). `shown` names it in an error. */
+static void spill_at(int dir, const char *name, const void *data, size_t len, const char *shown) {
+  char *tmp = fmt("%s.new", name);
+  unlinkat(dir, tmp, 0);
+  int fd = openat(dir, tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
   const char *p = data;
   while (fd >= 0 && len) {
     ssize_t w = write(fd, p, len);
@@ -171,8 +262,38 @@ static void spill(const char *path, const void *data, size_t len) {
     p += w;
     len -= (size_t)w;
   }
-  if (fd < 0 || close(fd) || rename(tmp, path)) die("cannot write %s: %s", path, strerror(errno));
+  if (fd < 0 || close(fd) || renameat(dir, tmp, dir, name)) die("cannot write %s: %s", shown, strerror(errno));
   free(tmp);
+}
+/* ...in apt's own state, var/lib/apt. */
+static void spill(const char *name, const void *data, size_t len) {
+  char *shown = fmt("%s/var/lib/apt/%s", root, name);
+  spill_at(statefd, name, data, len, shown);
+  free(shown);
+}
+
+/* Opens the user's root and its var/lib/apt (making them, if `make`), walking from / without a link. 0, or -1. */
+static int open_root(int make) {
+  if (statefd >= 0) return 0;
+  if (rootfd < 0) {
+    int top = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    rootfd = walk_dir(top, root, make, NULL);
+    if (top >= 0) close(top);
+    if (rootfd < 0) {
+      if (errno == ELOOP || errno == ENOTDIR) die("%s: a link or a file is in the way of the root apt installs into: nothing is done", root);
+      return -1;
+    }
+  }
+  statefd = walk_dir(rootfd, "var/lib/apt", make, NULL);
+  if (statefd < 0 && (errno == ELOOP || errno == ENOTDIR)) die("%s/var/lib/apt: a link or a file is in the way: nothing is done", root);
+  return statefd < 0 ? -1 : 0;
+}
+static void open_cache(void) {
+  if (cachefd >= 0) return;
+  int top = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  cachefd = walk_dir(top, CACHE, 1, NULL);
+  if (top >= 0) close(top);
+  if (cachefd < 0) die("cannot make " CACHE ": %s", strerror(errno));
 }
 
 static const char *mib(double bytes) {
@@ -199,21 +320,43 @@ static void hex(const unsigned char *d, size_t n, char *out) {
   for (size_t i = 0; i < n; i++) sprintf(out + 2 * i, "%02x", d[i]);
 }
 
-/* The SHA-256 of a file, in hex; 0, or -1 if it cannot be read. */
-static int sha256_file(const char *path, char out[65]) {
-  int fd = open(path, O_RDONLY | O_CLOEXEC);
-  if (fd < 0) return -1;
+/* The SHA-256 of bytes in memory, in hex. (Each thing apt checks is checked in memory, and used from those bytes.) */
+static void sha256_mem(const void *data, size_t len, char out[65]) {
+  unsigned char d[32];
   EVP_MD_CTX *c = must(EVP_MD_CTX_new());
   EVP_DigestInit_ex(c, EVP_sha256(), NULL);
-  unsigned char chunk[65536], d[32];
-  ssize_t r;
-  while ((r = read(fd, chunk, sizeof chunk)) > 0) EVP_DigestUpdate(c, chunk, (size_t)r);
-  close(fd);
+  EVP_DigestUpdate(c, data, len);
   EVP_DigestFinal_ex(c, d, NULL);
   EVP_MD_CTX_free(c);
-  if (r < 0) return -1;
   hex(d, 32, out);
-  return 0;
+}
+
+/* Debian's grammar for a package's name (lower-case letters, digits, + - and ., at least two, beginning with a
+   letter or digit): a name is checked before it becomes part of a file's name or of apt's state. */
+static int name_ok(const char *s) {
+  size_t n = strlen(s);
+  if (n < 2 || n > 200 || !(islower((unsigned char)s[0]) || isdigit((unsigned char)s[0]))) return 0;
+  for (size_t i = 0; i < n; i++)
+    if (!islower((unsigned char)s[i]) && !isdigit((unsigned char)s[i]) && !strchr("+-.", s[i])) return 0;
+  return 1;
+}
+/* A version as Debian writes them (epoch, upstream version, revision: letters, digits and . + ~ : -). */
+static int version_ok(const char *s) {
+  size_t n = strlen(s);
+  if (!n || n > 200) return 0;
+  for (size_t i = 0; i < n; i++)
+    if (!isalnum((unsigned char)s[i]) && !strchr(".+~:-", s[i])) return 0;
+  return 1;
+}
+/* A SHA-256 in lower-case hex. */
+static int sha_ok(const char *s) {
+  size_t n = strspn(s, "0123456789abcdef");
+  return n == 64 && !s[n];
+}
+/* A .deb's path in the archive (its Filename): inside it, of the characters Debian's pool uses. */
+static int filename_ok(const char *s) {
+  size_t n = strlen(s);
+  return inside(s) && n > 4 && !strcmp(s + n - 4, ".deb") && strspn(s, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+._~%/-") == n;
 }
 
 /* dpkg's comparison of version parts: letters before anything else but '~', which sorts before everything, even the end. */
@@ -488,7 +631,7 @@ static int helper_said;
 /* Fetches a URL by the Net interface's http-request (the browser's fetch: only servers that send CORS headers, which
    Debian's archive does not; in the `ossys` command, Node's, which needs none). 0; 1 for an answer that is not 200
    (said); -1 when no answer came. */
-static int via_fetch(const char *url, const char *to) {
+static int via_fetch(const char *url, int fd) {
 #ifdef __wasm__
   static ossys_handle net;
   static int looked;
@@ -507,8 +650,7 @@ static int via_fetch(const char *url, const char *to) {
     return 1;
   }
   ossys_release();
-  int fd = open(to, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-  int r = fd < 0 ? -1 : 0;
+  int r = 0;
   while (r == 0) {
     ossys_bytes piece;
     if (ossys_net_http_body_read(body, 1 << 20, &piece, &error) != 0) { r = -1; break; }
@@ -522,22 +664,23 @@ static int via_fetch(const char *url, const char *to) {
   }
   ossys_release();
   ossys_drop(body);
-  if (fd >= 0 && close(fd)) r = -1;
   return r;
 #else
   (void)url;
-  (void)to;
+  (void)fd;
   return -1;
 #endif
 }
 
-/* By curl, whose TLS is its own, over OSSys's sockets: through the relay (the site's, or the ossys-netd helper). */
-static int via_curl(const char *url, const char *to) {
-  char *argv[] = { "curl", "-fsL", "--retry", "2", "-A", "apt (OSSys)", "-o", (char *)to, (char *)url, NULL };
+/* By curl, whose TLS is its own, over OSSys's sockets: through the relay (the site's, or the ossys-netd helper). It
+   writes to its standard output, which is the file apt opened (curl is given no path to follow). */
+static int via_curl(const char *url, int fd) {
+  char *argv[] = { "curl", "-fsL", "-A", "apt (OSSys)", (char *)url, NULL };
   pid_t pid;
   int status;
   posix_spawn_file_actions_t fa;
   posix_spawn_file_actions_init(&fa);
+  posix_spawn_file_actions_adddup2(&fa, fd, 1);
   posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);
   int r = posix_spawn(&pid, "/bin/curl", &fa, NULL, argv, environ);
   posix_spawn_file_actions_destroy(&fa);
@@ -547,22 +690,33 @@ static int via_curl(const char *url, const char *to) {
   return WIFEXITED(status) && WEXITSTATUS(status) == 0 ? 0 : -1;
 }
 
-/* Fetches a path of the archive to a file: 0, or -1 (said). */
-static int get(const char *path, const char *to) {
-  char *part = fmt("%s.part", to);
+/* Fetches a path of the archive into /tmp/apt, as `keep` there (or nothing kept, if NULL), and gives its bytes,
+   read back from the descriptor written (*len), to be checked and used from memory. NULL (said) if it could not be
+   had. The file is made afresh (O_EXCL, O_NOFOLLOW: nothing planted there is written through). */
+static char *get(const char *path, const char *keep, size_t *len) {
+  open_cache();
+  char *part = fmt("%s.part", keep ? keep : "fetch");
+  unlinkat(cachefd, part, 0);
+  int fd = openat(cachefd, part, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
+  if (fd < 0) { say(CACHE "/%s: %s", part, strerror(errno)); free(part); return NULL; }
   int r;
   if (archive_base[0] == '/') {
     char *from = fmt("%s/%s", archive_base, path);
     size_t n;
     char *d = slurp(from, &n);
     if (!d) say("%s: %s", from, strerror(errno));
-    else spill(part, d, n);
     r = d ? 0 : 1;
+    for (size_t at = 0; d && at < n && !r;) {
+      ssize_t w = write(fd, d + at, n - at);
+      if (w <= 0) r = -1;
+      else at += (size_t)w;
+    }
     free(d);
     free(from);
   } else {
     char *url = fmt("%s/%s", archive_base, path);
-    if ((r = via_fetch(url, part)) < 0) r = via_curl(url, part);
+    r = via_fetch(url, fd);
+    for (int tries = 0; r < 0 && tries < 3 && !ftruncate(fd, 0) && lseek(fd, 0, SEEK_SET) == 0; tries++) r = via_curl(url, fd);
     if (r < 0 && !helper_said++)
       say("cannot fetch %s: Debian's archive does not let a page in a browser read it (it sends no CORS headers), so "
           "OSSys reaches it through its network relay: turn on the relay in Configure > Network (the site's own, or "
@@ -570,10 +724,13 @@ static int get(const char *path, const char *to) {
     else if (r > 0) say("cannot fetch %s", url);
     free(url);
   }
-  if (r == 0 && rename(part, to)) r = -1;
-  if (r) unlink(part);
+  char *bytes = NULL;
+  if (r == 0 && lseek(fd, 0, SEEK_SET) == 0) bytes = slurp_fd(fd, len);
+  close(fd);
+  if (bytes && keep && !renameat(cachefd, part, cachefd, keep)) {}
+  else unlinkat(cachefd, part, 0);
   free(part);
-  return r ? -1 : 0;
+  return bytes;
 }
 
 /* ---- The system files, and the index ------------------------------------------------------------------------- */
@@ -581,6 +738,8 @@ static int get(const char *path, const char *to) {
 typedef struct { char *name, *version, *provides; } nv;
 static list rootpkgs; /* nv: the packages Linux's system files are made from */
 static char *snapshot;
+static time_t snapshot_time;
+static int nv_cmp(const void *a, const void *b) { return strcmp((*(nv *const *)a)->name, (*(nv *const *)b)->name); }
 
 static void read_system(void) {
   char *path = fmt("%s/var/lib/ossys-linux/packages", sysroot);
@@ -604,56 +763,81 @@ static void read_system(void) {
     }
   }
   if (!snapshot) die("%s names no snapshot", path);
+  qsort(rootpkgs.v, rootpkgs.n, sizeof *rootpkgs.v, nv_cmp); /* (looked for by name in an index: root_seen) */
+  int y, mo, d, h, mi, s;
+  char z;
+  if (strlen(snapshot) != 16 || sscanf(snapshot, "%4d%2d%2dT%2d%2d%2d%c", &y, &mo, &d, &h, &mi, &s, &z) != 7 || z != 'Z')
+    die("%s names a snapshot apt cannot read (%s)", path, snapshot);
+  struct tm tm = { .tm_year = y - 1900, .tm_mon = mo - 1, .tm_mday = d, .tm_hour = h, .tm_min = mi, .tm_sec = s };
+  snapshot_time = timegm(&tm);
   free(path);
 }
 
-/* A package as the index has it: the fields of its line. */
+/* A package as the index has it: the fields of its line, and the line as the index keeps it. */
 enum { F_NAME, F_VERSION, F_SECTION, F_ISIZE, F_SIZE, F_SHA256, F_FILENAME, F_DEPENDS, F_PREDEPENDS, F_PROVIDES, F_RECOMMENDS, NF };
 static const char *const FIELDS[NF] = { "Package", "Version", "Section", "Installed-Size", "Size", "SHA256", "Filename", "Depends", "Pre-Depends", "Provides", "Recommends" };
-typedef struct { char *f[NF]; } pkg;
+typedef struct { char *f[NF]; char *line; int verified; } pkg;
 
 static char *names;          /* the index's names, each ended by a zero, in order */
 static char **name_at;       /* each name */
 static uint32_t *offsets;    /* where each package's line starts in `packages`, and its end */
 static uint32_t count;
 static int packages_fd = -1;
+static uint64_t packages_size;
 
-/* Whether the index is there, and of the system files' snapshot. */
+/* Whether the index is there, whole (with the signed text and the index it was made from, which an install checks
+   again), and of the system files' snapshot. */
 static int index_ready(void) {
-  char *rel = slurp(fmt("%s/release", state), NULL);
-  int ok = rel && !strncmp(rel, snapshot, strlen(snapshot)) && rel[strlen(snapshot)] == '\n' && !access(fmt("%s/packages.idx", state), R_OK);
+  if (open_root(0)) return 0;
+  char *rel = slurp_at(statefd, "release", NULL);
+  struct stat st;
+  int ok = rel && !strncmp(rel, snapshot, strlen(snapshot)) && rel[strlen(snapshot)] == '\n';
+  for (const char *const *f = (const char *const[]){ "packages.idx", "InRelease", "Packages", NULL }; ok && *f; f++)
+    ok = !fstatat(statefd, *f, &st, AT_SYMLINK_NOFOLLOW) && S_ISREG(st.st_mode);
   free(rel);
   return ok;
 }
 
+static void damaged(void) __attribute__((noreturn));
+static void damaged(void) { die("the index is damaged: run %s update", me); }
+
 static void load_index(void) {
   if (name_at) return;
   size_t len;
-  char *idx = slurp(fmt("%s/packages.idx", state), &len);
+  char *idx = slurp_at(statefd, "packages.idx", &len);
   if (!idx || len < 4) die("no index: run %s update", me);
   memcpy(&count, idx, 4);
-  if (len < 4 + 4 * ((size_t)count + 1)) die("the index is damaged: run %s update", me);
+  /* (counted in 64 bits: a count near 2^32 must not wrap round to a small allocation) */
+  if ((uint64_t)count + 1 > (uint64_t)(len - 4) / 4) damaged();
   offsets = (uint32_t *)xmalloc(4 * ((size_t)count + 1));
   memcpy(offsets, idx + 4, 4 * ((size_t)count + 1));
   names = idx + 4 + 4 * ((size_t)count + 1);
-  name_at = xmalloc(sizeof *name_at * (count + 1));
+  name_at = xmalloc(sizeof *name_at * ((size_t)count + 1));
   char *p = names, *end = idx + len;
   for (uint32_t i = 0; i < count; i++) {
-    if (p >= end) die("the index is damaged: run %s update", me);
+    if (p >= end) damaged();
     name_at[i] = p;
     p += strlen(p) + 1;
   }
-  packages_fd = open(fmt("%s/packages", state), O_RDONLY | O_CLOEXEC);
-  if (packages_fd < 0) die("no index: run %s update", me);
+  packages_fd = statefd < 0 ? -1 : openat(statefd, "packages", O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+  struct stat st;
+  if (packages_fd < 0 || fstat(packages_fd, &st) || !S_ISREG(st.st_mode)) die("no index: run %s update", me);
+  packages_size = (uint64_t)st.st_size;
+  /* each line where the one before it ends, within the file */
+  for (uint32_t i = 0; i < count; i++)
+    if (offsets[i + 1] < offsets[i]) damaged();
+  if (offsets[count] > packages_size) damaged();
 }
 
 static pkg *record(uint32_t i) {
+  if (offsets[i + 1] < offsets[i] || offsets[i + 1] > packages_size) damaged();
   size_t n = offsets[i + 1] - offsets[i];
   char *line = xmalloc(n + 1);
   if (pread(packages_fd, line, n, offsets[i]) != (ssize_t)n) die("cannot read the index: run %s update", me);
   line[n] = 0;
   if (n && line[n - 1] == '\n') line[n - 1] = 0;
-  pkg *p = xmalloc(sizeof *p);
+  pkg *p = must(calloc(1, sizeof *p));
+  p->line = xstrdup(line);
   char *s = line;
   for (int f = 0; f < NF; f++) {
     p->f[f] = s;
@@ -662,6 +846,7 @@ static pkg *record(uint32_t i) {
     s = tab ? tab + 1 : NULL;
     if (!p->f[f]) p->f[f] = "";
   }
+  if (!name_ok(p->f[F_NAME])) damaged();
   return p;
 }
 
@@ -687,7 +872,7 @@ static char **prov;
 static size_t nprov;
 static list *providers(const char *name) {
   if (!prov) {
-    char *t = slurp(fmt("%s/provides", state), NULL);
+    char *t = slurp_at(statefd, "provides", NULL);
     if (!t) die("no index: run %s update", me);
     list l = { 0 };
     for (char *line = strtok(t, "\n"); line; line = strtok(NULL, "\n")) push(&l, line);
@@ -712,7 +897,7 @@ static list *providers(const char *name) {
 static char *descs;
 static const char *description(const char *name) {
   static char out[512];
-  if (!descs && !(descs = slurp(fmt("%s/descriptions", state), NULL))) descs = "";
+  if (!descs && !(descs = slurp_at(statefd, "descriptions", NULL))) descs = "";
   char *key = fmt("\n%s\t", name), *at;
   at = !strncmp(descs, key + 1, strlen(key + 1)) ? descs + strlen(key + 1) : (at = strstr(descs, key)) ? at + strlen(key) : NULL;
   out[0] = 0;
@@ -726,23 +911,73 @@ static const char *description(const char *name) {
 
 /* ---- apt update: the signed release, the index ---------------------------------------------------------------- */
 
-typedef struct { char *line; char *name; char *version; } rec;
-static int by_name(const void *a, const void *b) {
-  const rec *x = *(rec *const *)a, *y = *(rec *const *)b;
-  int c = strcmp(x->name, y->name);
-  return c ? c : -vercmp(x->version, y->version);
+/* A date as Debian's Release files write it ("Sun, 13 Dec 2026 00:00:00 UTC") in the field of that name, or -1. */
+static time_t release_date(const char *text, const char *field) {
+  char *key = fmt("\n%s: ", field);
+  const char *at = strstr(text, key);
+  size_t kl = strlen(key);
+  free(key);
+  if (!at) return -1;
+  static const char months[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
+  char mon[4] = "", zone[8] = "";
+  int d, y, h, mi, s;
+  if (sscanf(at + kl, "%*[A-Za-z], %d %3s %d %d:%d:%d %7s", &d, mon, &y, &h, &mi, &s, zone) != 7) return -1;
+  if (strcmp(zone, "UTC") && strcmp(zone, "GMT") && strcmp(zone, "+0000")) return -1;
+  const char *m = strlen(mon) == 3 ? strstr(months, mon) : NULL;
+  if (!m || (m - months) % 3) return -1;
+  struct tm tm = { .tm_year = y - 1900, .tm_mon = (int)((m - months) / 3), .tm_mday = d, .tm_hour = h, .tm_min = mi, .tm_sec = s };
+  return timegm(&tm);
 }
-static int by_text(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
 
-/* Reads the index (xz, gzip or plain, as fetched) and writes packages, packages.idx, provides and descriptions. */
-static uint32_t build_index(const char *file) {
+/* The text of a cleartext-signed InRelease, if it is Debian's for the snapshot: signed by the key apt trusts,
+   dated no later than the snapshot, and still valid at it (by its Valid-Until, when it has one). An older InRelease
+   signed by the same key, which a mirror or someone in between could send instead, is refused here by its dates,
+   and by the system files' versions when its index is read (root_check). Dies (said) if not. */
+static char *trusted_release(const char *msg) {
+  static rsakey k[8];
+  static size_t nk;
+  if (!nk) {
+    const char *key = DEBIAN_ARCHIVE_KEY, *own = TEST_ENV("OSSYS_APT_KEY");
+    char *mine = own && TEST_ENV("OSSYS_APT_ARCHIVE") ? slurp(own, NULL) : NULL;
+    if (mine) key = mine;
+    if (!(nk = keys(key, k, 8))) die("no signing key");
+  }
+  char *text;
+  if (!msg || !verify(msg, k, nk, &text)) die("the archive's InRelease is not signed by Debian's archive key for " SUITE ": refused");
+  time_t date = release_date(text, "Date"), until = release_date(text, "Valid-Until");
+  if (date < 0) die("the archive's InRelease has no Date apt can read: refused");
+  if (date > snapshot_time) die("the archive's InRelease is dated after the snapshot %s, so it is not that snapshot's: refused", snapshot);
+  if (strstr(text, "\nValid-Until: ") && until < snapshot_time)
+    die("the archive's InRelease was no longer valid at the snapshot %s (its Valid-Until), so it is an older one: refused", snapshot);
+  return text;
+}
+
+/* The index of main amd64 as the signed text names it (xz, else gzip, else plain): WANT[w]'s SHA-256 and size. */
+static const char *const WANT[] = { "main/binary-" ARCH "/Packages.xz", "main/binary-" ARCH "/Packages.gz", "main/binary-" ARCH "/Packages" };
+static int signed_sum(const char *text, int w, char sha[65], unsigned long long *size) {
+  const char *sec = strstr(text, "\nSHA256:\n");
+  for (const char *l = sec ? strchr(sec + 1, '\n') : NULL; l && l[1] == ' '; l = strchr(l + 1, '\n')) {
+    char h[65], p[128];
+    unsigned long long s;
+    if (sscanf(l + 1, " %64s %llu %127s", h, &s, p) == 3 && !strcmp(p, WANT[w]) && sha_ok(h)) {
+      strcpy(sha, h);
+      if (size) *size = s;
+      return 1;
+    }
+  }
+  return 0;
+}
+
+/* Reads an index of packages (xz, gzip or plain, as fetched) from memory, and calls `each` with each stanza's
+   fields that apt keeps, and its short description in f[NF]. */
+typedef void (*stanza_fn)(char **f, void *ctx);
+static void stanzas(const void *bytes, size_t len, stanza_fn each, void *ctx) {
   struct archive *a = archive_read_new();
   archive_read_support_filter_all(a);
   archive_read_support_format_raw(a);
   struct archive_entry *e;
-  if (archive_read_open_filename(a, file, 1 << 16) != ARCHIVE_OK || archive_read_next_header(a, &e) != ARCHIVE_OK)
-    die("%s: %s", file, archive_error_string(a));
-  list recs = { 0 }, provs = { 0 }, desc = { 0 };
+  if (archive_read_open_memory(a, (void *)bytes, len) != ARCHIVE_OK || archive_read_next_header(a, &e) != ARCHIVE_OK)
+    die("the index of packages: %s", archive_error_string(a));
   buf line = { 0 };
   char *f[NF + 1] = { 0 }; /* and the description */
   char chunk[65536];
@@ -750,7 +985,7 @@ static uint32_t build_index(const char *file) {
   int more = 1;
   while (more) {
     n = archive_read_data(a, chunk, sizeof chunk);
-    if (n < 0) die("%s: %s", file, archive_error_string(a));
+    if (n < 0) die("the index of packages: %s", archive_error_string(a));
     if (n == 0) {
       /* the end: a last line with no line end, and a last stanza with no blank line after it */
       more = 0;
@@ -760,30 +995,7 @@ static uint32_t build_index(const char *file) {
     for (ssize_t i = 0; i < n; i++) {
       if (chunk[i] != '\n') { put(&line, chunk + i, 1); continue; }
       if (line.n == 0) { /* a blank line: the end of a stanza */
-        if (f[F_NAME] && f[F_VERSION] && f[F_FILENAME] && f[F_SHA256]) {
-          buf r = { 0 };
-          for (int k = 0; k < NF; k++) {
-            if (k) put(&r, "\t", 1);
-            puts_(&r, f[k] ? f[k] : "");
-          }
-          put(&r, "\n", 1);
-          rec *x = xmalloc(sizeof *x);
-          x->line = r.p;
-          x->name = xstrdup(f[F_NAME]);
-          x->version = xstrdup(f[F_VERSION]);
-          push(&recs, x);
-          if (f[F_PROVIDES]) {
-            for (char *s = f[F_PROVIDES], *t; s; s = t) {
-              t = strchr(s, ',');
-              if (t) *t++ = 0;
-              while (*s == ' ') s++;
-              char pname[256], pver[256] = "";
-              if (sscanf(s, "%255[^ (:,] (= %255[^)])", pname, pver) < 1) continue;
-              push(&provs, fmt("%s\t%s\t%s", pname, f[F_NAME], pver));
-            }
-          }
-          push(&desc, fmt("%s\t%s", f[F_NAME], f[NF] ? f[NF] : ""));
-        }
+        if (f[F_NAME]) each(f, ctx);
         for (int k = 0; k <= NF; k++) { free(f[k]); f[k] = NULL; }
         continue;
       }
@@ -795,7 +1007,7 @@ static uint32_t build_index(const char *file) {
           char *v = colon + 1;
           while (*v == ' ') v++;
           for (char *t = v; *t; t++)
-            if (*t == '\t') *t = ' ';
+            if (*t == '\t' || *t == '\r') *t = ' ';
           for (int k = 0; k < NF; k++)
             if (!strcmp(line.p, FIELDS[k])) { free(f[k]); f[k] = xstrdup(v); }
           if (!strcmp(line.p, "Description")) { free(f[NF]); f[NF] = xstrdup(v); }
@@ -806,7 +1018,80 @@ static uint32_t build_index(const char *file) {
   }
   archive_read_free(a);
   free(line.p);
-  if (!recs.n) die("%s holds no packages", file);
+}
+
+/* A stanza as the compact index keeps it: its fields in order, joined by tabs; NULL for one apt cannot use (no
+   name, version, path or sum, or one it would not trust to a file's name or a URL). */
+static char *stanza_line(char **f) {
+  if (!f[F_NAME] || !f[F_VERSION] || !f[F_FILENAME] || !f[F_SHA256]) return NULL;
+  if (!name_ok(f[F_NAME]) || !version_ok(f[F_VERSION]) || !filename_ok(f[F_FILENAME]) || !sha_ok(f[F_SHA256])) return NULL;
+  buf r = { 0 };
+  for (int k = 0; k < NF; k++) {
+    if (k) put(&r, "\t", 1);
+    puts_(&r, f[k] ? f[k] : "");
+  }
+  return r.p;
+}
+
+/* The system files' packages, each looked for in an index: a package of the index with its name and version marks
+   it seen. Every one must be, or the index is not the snapshot's the system files were made from (they were taken
+   from this very index, at that snapshot, by the root's lock): the cheap pin that refuses an older index signed by
+   the same key, whose versions differ. */
+static void root_seen(char **f, unsigned char *seen) {
+  nv key = { .name = f[F_NAME] }, *kp = &key;
+  nv **hit = bsearch(&kp, rootpkgs.v, rootpkgs.n, sizeof *rootpkgs.v, nv_cmp);
+  if (hit && !strcmp((*hit)->version, f[F_VERSION])) seen[hit - (nv **)rootpkgs.v] = 1;
+}
+static void root_check(const unsigned char *seen) {
+  for (size_t i = 0; i < rootpkgs.n; i++)
+    if (!seen[i]) {
+      nv *r = rootpkgs.v[i];
+      die("the archive's index does not list %s %s, as Linux's system files have it, so it is not the index of the snapshot %s "
+          "they were made from: refused", r->name, r->version, snapshot);
+    }
+}
+
+typedef struct { char *line; char *name; char *version; } rec;
+static int by_name(const void *a, const void *b) {
+  const rec *x = *(rec *const *)a, *y = *(rec *const *)b;
+  int c = strcmp(x->name, y->name);
+  return c ? c : -vercmp(x->version, y->version);
+}
+static int by_text(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
+
+typedef struct { list recs, provs, desc; unsigned char *seen; } gathered;
+static void gather(char **f, void *ctx) {
+  gathered *g = ctx;
+  char *line = stanza_line(f);
+  if (!line) return;
+  root_seen(f, g->seen);
+  rec *x = xmalloc(sizeof *x);
+  x->line = fmt("%s\n", line);
+  free(line);
+  x->name = xstrdup(f[F_NAME]);
+  x->version = xstrdup(f[F_VERSION]);
+  push(&g->recs, x);
+  if (f[F_PROVIDES]) {
+    for (char *s = f[F_PROVIDES], *t; s; s = t) {
+      t = strchr(s, ',');
+      if (t) *t++ = 0;
+      while (*s == ' ') s++;
+      char pname[256], pver[256] = "";
+      if (sscanf(s, "%255[^ (:,] (= %255[^)])", pname, pver) < 1) continue;
+      push(&g->provs, fmt("%s\t%s\t%s", pname, f[F_NAME], pver));
+    }
+  }
+  push(&g->desc, fmt("%s\t%s", f[F_NAME], f[NF] ? f[NF] : ""));
+}
+
+/* Reads the index (checked: its bytes, in memory) and writes packages, provides, descriptions, then the signed text
+   and the index as fetched (`release`, `index`: what an install checks again), and packages.idx last. */
+static uint32_t build_index(const char *index, size_t ilen, const char *release, size_t rlen) {
+  gathered g = { .seen = must(calloc(rootpkgs.n + 1, 1)) };
+  stanzas(index, ilen, gather, &g);
+  if (!g.recs.n) die("the index holds no packages");
+  root_check(g.seen);
+  list recs = g.recs, provs = g.provs, desc = g.desc;
   qsort(recs.v, recs.n, sizeof *recs.v, by_name);
   qsort(provs.v, provs.n, sizeof *provs.v, by_text);
   qsort(desc.v, desc.n, sizeof *desc.v, by_text);
@@ -829,62 +1114,48 @@ static uint32_t build_index(const char *file) {
   for (size_t i = 0; i < provs.n; i++) { puts_(&pv, provs.v[i]); put(&pv, "\n", 1); }
   for (size_t i = 0; i < desc.n; i++)
     if (!i || strcmp(desc.v[i], desc.v[i - 1])) { puts_(&ds, desc.v[i]); put(&ds, "\n", 1); }
-  spill(fmt("%s/packages", state), pk.p, pk.n);
-  spill(fmt("%s/provides", state), pv.p ? pv.p : "", pv.n);
-  spill(fmt("%s/descriptions", state), ds.p, ds.n);
-  spill(fmt("%s/packages.idx", state), ix.p, ix.n); /* last: what says the index is whole */
+  unlinkat(statefd, "packages.idx", 0); /* (while the rest is written, no index) */
+  spill("packages", pk.p, pk.n);
+  spill("provides", pv.p ? pv.p : "", pv.n);
+  spill("descriptions", ds.p, ds.n);
+  spill("InRelease", release, rlen);
+  spill("Packages", index, ilen);
+  spill("packages.idx", ix.p, ix.n); /* last: what says the index is whole */
   return kept;
 }
 
 static void update(void) {
-  if (mkdirs(state) || mkdirs(CACHE)) die("cannot make %s or " CACHE ": %s", state, strerror(errno));
-  char *inrel = CACHE "/InRelease", *packages = CACHE "/Packages";
+  if (open_root(1)) die("cannot make %s/var/lib/apt: %s", root, strerror(errno));
   printf("Get: %s " SUITE " InRelease\n", archive_base);
   fflush(stdout);
-  if (get("dists/" SUITE "/InRelease", inrel)) exit(100);
-  char *msg = slurp(inrel, NULL), *text;
-  unlink(inrel);
-  rsakey k[8];
-  const char *key = DEBIAN_ARCHIVE_KEY;
-  char *own = getenv("OSSYS_APT_ARCHIVE") && getenv("OSSYS_APT_KEY") ? slurp(getenv("OSSYS_APT_KEY"), NULL) : NULL;
-  if (own) key = own;
-  size_t nk = keys(key, k, 8);
-  if (!nk) die("no signing key");
-  if (!msg || !verify(msg, k, nk, &text)) die("the archive's InRelease is not signed by Debian's archive key for " SUITE ": refused");
-  /* the index for main amd64, by its SHA-256 in the signed text: xz, else gzip, else plain */
-  const char *const want[] = { "main/binary-" ARCH "/Packages.xz", "main/binary-" ARCH "/Packages.gz", "main/binary-" ARCH "/Packages" };
-  char sha[65] = "", path[128] = "";
+  size_t mlen, plen;
+  char *msg = get("dists/" SUITE "/InRelease", NULL, &mlen);
+  if (!msg) exit(100);
+  char *text = trusted_release(msg);
+  char sha[65];
   unsigned long long size = 0;
-  char *sec = strstr(text, "\nSHA256:\n");
-  if (!sec) die("InRelease lists no SHA-256 sums");
-  for (int w = 0; w < 3 && !*sha; w++)
-    for (char *l = strchr(sec + 1, '\n'); l && l[1] == ' '; l = strchr(l + 1, '\n')) {
-      char h[65], p[128];
-      unsigned long long s;
-      if (sscanf(l + 1, " %64s %llu %127s", h, &s, p) == 3 && !strcmp(p, want[w])) { strcpy(sha, h); strcpy(path, p); size = s; break; }
-    }
-  if (!*sha) die("InRelease lists no index for main " ARCH);
+  int w = 0;
+  while (w < 3 && !signed_sum(text, w, sha, &size)) w++;
+  if (w == 3) die("InRelease lists no index for main " ARCH);
   char *date = strstr(text, "\nDate: ");
-  printf("Get: %s " SUITE "/%s [%s]\n", archive_base, path, mib((double)size));
+  printf("Get: %s " SUITE "/%s [%s]\n", archive_base, WANT[w], mib((double)size));
   fflush(stdout);
-  if (get(fmt("dists/" SUITE "/%s", path), packages)) exit(100);
-  char got[65];
-  if (sha256_file(packages, got) || strcmp(got, sha)) {
-    unlink(packages);
-    die("%s does not match the SHA-256 the signed InRelease gives it: refused", path);
-  }
+  char *packages = get(fmt("dists/" SUITE "/%s", WANT[w]), NULL, &plen), got[65];
+  if (!packages) exit(100);
+  sha256_mem(packages, plen, got);
+  if (strcmp(got, sha)) die("%s does not match the SHA-256 the signed InRelease gives it: refused", WANT[w]);
   printf("Reading the index...\n");
   fflush(stdout);
-  uint32_t n = build_index(packages);
-  unlink(packages);
+  uint32_t n = build_index(packages, plen, msg, mlen);
   char *rel = fmt("%s\n%s\n%s\n", snapshot, archive_base, date ? strndup(date + 7, strcspn(date + 7, "\n")) : "");
-  spill(fmt("%s/release", state), rel, strlen(rel));
+  spill("release", rel, strlen(rel));
   printf("%u packages, Debian 13 (" SUITE ") " ARCH ", as at %s.\n", n, snapshot);
 }
 
 static void need_index(void) {
   if (index_ready()) return;
-  printf("The index of packages is %s: fetching it.\n", access(fmt("%s/packages.idx", state), F_OK) ? "not here yet" : "for another snapshot");
+  struct stat st;
+  printf("The index of packages is %s: fetching it.\n", statefd < 0 || fstatat(statefd, "packages.idx", &st, AT_SYMLINK_NOFOLLOW) ? "not here yet" : "for another snapshot");
   update();
 }
 
@@ -896,7 +1167,7 @@ typedef struct { char *name, *version, *provides, *depends; int manual, gone; } 
 static list installed;
 
 static void read_status(void) {
-  char *t = slurp(fmt("%s/status", state), NULL);
+  char *t = open_root(0) ? NULL : slurp_at(statefd, "status", NULL);
   if (!t) return;
   for (char *line = strtok(t, "\n"); line; line = strtok(NULL, "\n")) {
     char *f[5] = { 0 };
@@ -907,7 +1178,8 @@ static void read_status(void) {
       if (tab) *tab = 0;
       s = tab ? tab + 1 : NULL;
     }
-    if (!f[1]) continue;
+    /* (a name that is not Debian's is not apt's: it never names a file) */
+    if (!f[1] || !name_ok(f[0]) || !version_ok(f[1])) continue;
     inst *p = must(calloc(1, sizeof *p));
     p->name = f[0];
     p->version = f[1];
@@ -928,7 +1200,7 @@ static void write_status(void) {
     puts_(&b, l);
     free(l);
   }
-  spill(fmt("%s/status", state), b.p, b.n);
+  spill("status", b.p, b.n);
 }
 
 static inst *installed_as(const char *name) {
@@ -1191,18 +1463,26 @@ static int owner_cmp(const void *a, const void *b) {
   int c = memcmp(x, y, lx < ly ? lx : ly);
   return c ? c : (int)lx - (int)ly;
 }
+static int listed_ok(const char *p);
+/* The directory of the packages' lists, var/lib/apt/info: a descriptor, or -1. */
+static int info_dir(int make) {
+  return open_root(make) ? -1 : walk_dir(statefd, "info", make, NULL);
+}
 static void read_owned(void) {
   static int done;
   if (done++) return;
-  DIR *d = opendir(fmt("%s/info", state));
+  int fd = info_dir(0);
+  DIR *d = fd < 0 ? NULL : fdopendir(fd);
+  if (!d && fd >= 0) close(fd);
   struct dirent *de;
   while (d && (de = readdir(d))) {
     size_t l = strlen(de->d_name);
     if (l < 6 || strcmp(de->d_name + l - 5, ".list")) continue;
     char *pkgname = strndup(de->d_name, l - 5);
-    char *t = slurp(fmt("%s/info/%s", state, de->d_name), NULL);
+    if (!name_ok(pkgname)) { free(pkgname); continue; }
+    char *t = slurp_at(dirfd(d), de->d_name, NULL);
     for (char *line = t ? strtok(t, "\n") : NULL; line; line = strtok(NULL, "\n"))
-      if (line[strlen(line) - 1] != '/') push(&owned_paths, fmt("%s\t%s", line, pkgname));
+      if (line[strlen(line) - 1] != '/' && listed_ok(line)) push(&owned_paths, fmt("%s\t%s", line, pkgname));
   }
   if (d) closedir(d);
   qsort(owned_paths.v, owned_paths.n, sizeof *owned_paths.v, owner_cmp);
@@ -1216,10 +1496,12 @@ static const char *owner(const char *path) {
 }
 
 /* A path of the archive made safe, relative to the root: "./" and "." taken away, "/usr" merged (bin, sbin and the
-   lib directories are under usr, as in Debian's own root). NULL for one that would leave the root; "" for the
-   root itself. */
+   lib directories are under usr, as in Debian's own root). NULL for one that would leave the root (absolute, or
+   with ".."), or that apt cannot keep in a list (a control character); "" for the root itself. */
 static char *clean(const char *in) {
   if (in[0] == '/') return NULL;
+  for (const char *c = in; *c; c++)
+    if ((unsigned char)*c < 32 || *c == 127) return NULL;
   buf b = { 0 };
   put(&b, "", 0);
   const char *p = in;
@@ -1239,10 +1521,24 @@ static char *clean(const char *in) {
     if (!strncmp(b.p, merged[i], l) && (b.p[l] == '/' || !b.p[l])) {
       char *m = fmt("usr/%s", b.p);
       free(b.p);
-      return m;
+      b.p = m;
+      break;
     }
   }
+  if (*b.p && !inside(b.p)) { free(b.p); return NULL; }
   return b.p;
+}
+
+/* Whether a line of a package's list (info/<package>.list; its trailing '/' for a directory taken away) is one apt
+   could have written: a path inside the root, in the form clean() gives (so no "..", no absolute path, no /bin not
+   merged), and not in apt's own state. Anything else is not acted on: the lists are in the user's home, where Linux
+   programs can write. */
+static int listed_ok(const char *p) {
+  if (!inside(p) || !strncmp(p, "var/lib/apt/", 12) || !strcmp(p, "var/lib/apt")) return 0;
+  char *c = clean(p);
+  int ok = c && !strcmp(c, p);
+  free(c);
+  return ok;
 }
 
 /* Lexically, `target` (a link's) as seen from the directory `dir` (relative to the root): a path relative to the
@@ -1287,34 +1583,6 @@ static char *relative(const char *from, const char *to) {
   puts_(&b, to + common);
   if (!b.n) puts_(&b, ".");
   return b.p;
-}
-
-/* Whether every directory above `path` (relative to the root) is a directory, not a link: nothing is written through
-   a link, so nothing can be written outside the root. Makes them as needed. */
-static int safe_parent(const char *path) {
-  static char *last;
-  char *dir = xstrdup(path), *s = strrchr(dir, '/');
-  if (!s) { free(dir); return 1; }
-  *s = 0;
-  if (last && !strcmp(last, dir)) { free(dir); return 1; }
-  for (char *c = dir;; c++) {
-    if (*c == '/' || !*c) {
-      char save = *c;
-      *c = 0;
-      char *full = fmt("%s/%s", root, dir);
-      struct stat st;
-      if (lstat(full, &st)) {
-        if (errno != ENOENT || mkdir(full, 0755)) { free(full); free(dir); return 0; }
-        push(&made, fmt("%s/", dir));
-      } else if (!S_ISDIR(st.st_mode)) { free(full); free(dir); return 0; }
-      free(full);
-      *c = save;
-      if (!save) break;
-    }
-  }
-  free(last);
-  last = dir;
-  return 1;
 }
 
 typedef struct { struct archive *outer; char chunk[65536]; } member;
@@ -1366,12 +1634,54 @@ static char *postinst_more(char *script, const char *pkgname) {
   return first;
 }
 
-/* Unpacks a package's files into the root. Its links wait in `links`. 0, or -1 (said; what was put in taken out). */
-static int unpack(const char *deb, const char *pkgname) {
+/* Takes out what a package that failed had put in, last first (each reached from the root, never through a link). */
+static void take_out(list *what) {
+  for (size_t i = what->n; i-- > 0;) {
+    char *p = xstrdup(what->v[i]);
+    size_t l = strlen(p);
+    int dir = l && p[l - 1] == '/';
+    if (dir) p[l - 1] = 0;
+    const char *leaf;
+    int d = *p ? parent_of(p, &leaf, 0, NULL) : -1;
+    if (d >= 0) {
+      unlinkat(d, leaf, dir ? AT_REMOVEDIR : 0);
+      close(d);
+    }
+    free(p);
+  }
+  what->n = 0;
+}
+
+/* Whether `path` is a file this package has put in already (what a hard link of it may repeat). */
+static int made_file(const char *path) {
+  for (size_t i = 0; i < made.n; i++)
+    if (!strcmp(made.v[i], path)) return 1;
+  return 0;
+}
+
+/* A new file `leaf` in the directory `d` (O_EXCL, O_NOFOLLOW: nothing there is written through) holding `n` bytes:
+   0, or -1 (errno). */
+static int write_new(int d, const char *leaf, mode_t mode, const void *bytes, size_t n) {
+  int fd = openat(d, leaf, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode);
+  if (fd < 0) return -1;
+  int r = 0;
+  for (size_t at = 0; at < n && !r;) {
+    ssize_t w = write(fd, (const char *)bytes + at, n - at);
+    if (w <= 0) r = -1;
+    else at += (size_t)w;
+  }
+  if (close(fd)) r = -1;
+  return r;
+}
+
+/* Unpacks a package's files into the root, from its bytes (checked, in memory: nothing is read again from the file).
+   Its links wait in `links`. 0, or -1 (said; what was put in taken out). Each file's directory is walked to from the
+   root, a name at a time, without following a link; a file is made afresh (what was in its way removed first). */
+static int unpack(const void *bytes, size_t len, const char *shown, const char *pkgname) {
   struct archive *a = archive_read_new();
   archive_read_support_format_ar(a);
   struct archive_entry *e;
-  if (archive_read_open_filename(a, deb, 1 << 16) != ARCHIVE_OK) { say("%s: %s", deb, archive_error_string(a)); archive_read_free(a); return -1; }
+  if (archive_read_open_memory(a, (void *)bytes, len) != ARCHIVE_OK) { say("%s: %s", shown, archive_error_string(a)); archive_read_free(a); return -1; }
   int r = 0, data = 0;
   made.n = 0;
   while (!r && archive_read_next_header(a, &e) == ARCHIVE_OK) {
@@ -1405,56 +1715,60 @@ static int unpack(const char *deb, const char *pkgname) {
     archive_read_support_filter_all(d);
     archive_read_support_format_tar(d);
     struct archive_entry *de;
-    if (archive_read_open(d, &m, NULL, member_read, NULL) != ARCHIVE_OK) { say("%s: %s", deb, archive_error_string(d)); r = -1; }
+    if (archive_read_open(d, &m, NULL, member_read, NULL) != ARCHIVE_OK) { say("%s: %s", shown, archive_error_string(d)); r = -1; }
     while (!r && archive_read_next_header(d, &de) == ARCHIVE_OK) {
       const char *raw = archive_entry_pathname(de);
       char *path = clean(raw);
       if (!path) { say("%s: %s leads out of the root: refused", pkgname, raw); r = -1; break; }
       if (!*path) { free(path); continue; }
       mode_t type = archive_entry_filetype(de);
-      char *full = fmt("%s/%s", root, path);
-      const char *hard = archive_entry_hardlink(de);
+      const char *hard = archive_entry_hardlink(de), *leaf;
+      int dir = -1, ours = !strncmp(path, "var/lib/apt/", 12);
+      struct stat st;
       if (type == AE_IFDIR) {
-        if (!safe_parent(path)) { say("%s: %s: a link or a file is in the way", pkgname, path); r = -1; }
-        else {
-          struct stat st;
-          if (!lstat(full, &st) && !S_ISDIR(st.st_mode)) { say("%s: %s: a file is in the way", pkgname, path); r = -1; }
-          else if (lstat(full, &st) && mkdir(full, 0755)) { say("%s: %s", full, strerror(errno)); r = -1; }
-          else push(&made, fmt("%s/", path)); /* (each of its directories, as dpkg lists them: removed when empty) */
+        int sub = -1;
+        if ((dir = parent_of(path, &leaf, 1, &made)) >= 0) {
+          mkdirat(dir, leaf, 0755);
+          sub = openat(dir, leaf, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
         }
+        if (sub < 0) { say("%s: %s: a link or a file is in the way: refused", pkgname, path); r = -1; }
+        else {
+          close(sub);
+          push(&made, fmt("%s/", path)); /* (each of its directories, as dpkg lists them: removed when empty) */
+        }
+      } else if (ours && (type == AE_IFLNK || type == AE_IFREG || hard)) {
+        say("%s: %s is in apt's own state: refused", pkgname, path);
+        r = -1;
       } else if (type == AE_IFLNK) {
-        push(&links, fmt("%s\t/%s\t%s", pkgname, path, archive_entry_symlink(de)));
+        const char *target = archive_entry_symlink(de);
+        if (target && *target) push(&links, fmt("%s\t/%s\t%s", pkgname, path, target));
       } else if (type == AE_IFREG || hard) {
         const char *who = owner(path);
         if (who && strcmp(who, pkgname)) { say("%s: %s is %s's already: refused", pkgname, path, who); r = -1; }
-        else if (!safe_parent(path)) { say("%s: %s: a link or a file is in the way: refused", pkgname, path); r = -1; }
-        else {
-          struct stat st;
-          if (!lstat(full, &st) && S_ISDIR(st.st_mode)) { say("%s: %s: a directory is in the way", pkgname, path); r = -1; }
-          else if (!lstat(full, &st) && unlink(full)) { say("%s: %s", full, strerror(errno)); r = -1; }
-        }
+        else if ((dir = parent_of(path, &leaf, 1, &made)) < 0) { say("%s: %s: a link or a file is in the way: refused", pkgname, path); r = -1; }
+        else if (!fstatat(dir, leaf, &st, AT_SYMLINK_NOFOLLOW) && S_ISDIR(st.st_mode)) { say("%s: %s: a directory is in the way", pkgname, path); r = -1; }
+        else if (unlinkat(dir, leaf, 0) && errno != ENOENT) { say("%s/%s: %s", root, path, strerror(errno)); r = -1; }
         if (!r && hard) {
-          char *to = clean(hard), *tofull = to ? fmt("%s/%s", root, to) : NULL;
           /* the file it repeats is this package's, already out: a link to it, or a copy */
+          char *to = clean(hard);
+          const char *tleaf;
+          int td = -1;
           if (!to || !*to) { say("%s: %s leads out of the root: refused", pkgname, hard); r = -1; }
-          else if (link(tofull, full)) {
+          else if (!made_file(to)) { say("%s: %s: a hard link to %s, which is not a file of this package before it: refused", pkgname, path, hard); r = -1; }
+          else if ((td = parent_of(to, &tleaf, 0, NULL)) < 0) { say("%s: %s: %s", pkgname, to, strerror(errno)); r = -1; }
+          else if (linkat(td, tleaf, dir, leaf, 0)) {
             size_t n;
-            char *bytes = slurp(tofull, &n);
-            struct stat st;
-            if (!bytes || stat(tofull, &st)) { say("%s: %s: %s", pkgname, path, strerror(errno)); r = -1; }
-            else {
-              int fd = open(full, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, st.st_mode & 0777);
-              if (fd < 0 || write(fd, bytes, n) != (ssize_t)n || close(fd)) { say("%s: %s", full, strerror(errno)); r = -1; }
-            }
-            free(bytes);
+            char *b = slurp_at(td, tleaf, &n);
+            if (!b || fstatat(td, tleaf, &st, AT_SYMLINK_NOFOLLOW) || write_new(dir, leaf, st.st_mode & 0777, b, n)) { say("%s: %s: %s", pkgname, path, strerror(errno)); r = -1; }
+            free(b);
           }
           if (!r) push(&made, xstrdup(path));
+          if (td >= 0) close(td);
           free(to);
-          free(tofull);
         } else if (!r) {
           /* permissions as given, less setuid, setgid and sticky: nothing here runs as anyone but its user */
-          int fd = open(full, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, archive_entry_perm(de) & 0777);
-          if (fd < 0) { say("%s: %s", full, strerror(errno)); r = -1; }
+          int fd = openat(dir, leaf, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, archive_entry_perm(de) & 0777);
+          if (fd < 0) { say("%s/%s: %s", root, path, strerror(errno)); r = -1; }
           else {
             push(&made, xstrdup(path));
             const void *blk;
@@ -1470,37 +1784,29 @@ static int unpack(const char *deb, const char *pkgname) {
               }
               at = off + (la_int64_t)n;
             }
-            if (!r && x != ARCHIVE_EOF) { say("%s: %s", deb, archive_error_string(d)); r = -1; }
+            if (!r && x != ARCHIVE_EOF) { say("%s: %s", shown, archive_error_string(d)); r = -1; }
             if (ftruncate(fd, archive_entry_size(de)) && !r) r = -1;
             if (close(fd) && !r) r = -1;
-            if (r) say("%s: cannot write it", full);
+            if (r) say("%s/%s: cannot write it", root, path);
           }
         }
       } else if (!warned_devices++) {
         say("%s: %s is a device, a pipe or a socket: left out", pkgname, path);
       }
-      free(full);
+      if (dir >= 0) close(dir);
       free(path);
     }
     archive_read_free(d);
   }
   archive_read_free(a);
-  if (!r && !data) { say("%s: %s has no data.tar", pkgname, deb); r = -1; }
-  if (r) {
-    for (size_t i = made.n; i-- > 0;) {
-      char *p = made.v[i], *full = fmt("%s/%s", root, p);
-      if (p[strlen(p) - 1] == '/') rmdir(full);
-      else unlink(full);
-      free(full);
-    }
-    made.n = 0;
-  }
+  if (!r && !data) { say("%s: %s has no data.tar", pkgname, shown); r = -1; }
+  if (r) take_out(&made);
   return r;
 }
 
 /* Makes the links that waited: inside the root, relative, each to where its target is in the root's layout. A link
    to a path only the system files have leads there (/usr/systems/linux/...); one that would climb out of the root
-   is left out. Each goes into its package's list. */
+   is left out. Each goes into its package's list (with any directory made for it). */
 static void make_links(list *lists, list *pkgnames) {
   for (size_t i = 0; i < links.n; i++) {
     char *l = xstrdup(links.v[i]), *pkgname = l, *path = strchr(l, '\t') + 1, *target = strchr(path, '\t') + 1;
@@ -1512,30 +1818,35 @@ static void make_links(list *lists, list *pkgnames) {
     char *to = where ? resolve(dir, target) : NULL;
     if (!where || !*where || !to || !*to) { say("%s: the link %s -> %s leads out of the root: left out", pkgname, path, target); goto next; }
     {
-      char *full = fmt("%s/%s", root, where), *in_user = fmt("%s/%s", root, to), *in_system = fmt("%s/%s", sysroot, to);
+      list *mine = NULL;
+      for (size_t k = 0; k < pkgnames->n && !mine; k++)
+        if (!strcmp(pkgnames->v[k], pkgname)) mine = lists->v[k];
+      const char *leaf, *tleaf;
       struct stat st;
-      char *text = lstat(in_user, &st) && !lstat(in_system, &st) ? xstrdup(in_system) : relative(dir, to);
+      int td = parent_of(to, &tleaf, 0, NULL), d = -1;
+      int in_user = td >= 0 && !fstatat(td, tleaf, &st, AT_SYMLINK_NOFOLLOW);
+      char *in_system = fmt("%s/%s", sysroot, to);
+      char *text = !in_user && !lstat(in_system, &st) ? xstrdup(in_system) : relative(dir, to);
       const char *who = owner(where);
       if (who && strcmp(who, pkgname)) say("%s: %s is %s's already: left as it is", pkgname, where, who);
-      else if (!lstat(full, &st) && (S_ISDIR(st.st_mode) || (unlink(full) && errno != ENOENT))) say("%s: %s: in the way: the link is left out", pkgname, where);
-      else if (!safe_parent(where)) say("%s: %s: a link is in the way: left out", pkgname, where);
+      else if (!strncmp(where, "var/lib/apt/", 12)) say("%s: %s is in apt's own state: the link is left out", pkgname, where);
+      else if ((d = parent_of(where, &leaf, 1, mine)) < 0) say("%s: %s: a link or a file is in the way: left out", pkgname, where);
+      else if (!fstatat(d, leaf, &st, AT_SYMLINK_NOFOLLOW) && (S_ISDIR(st.st_mode) || (unlinkat(d, leaf, 0) && errno != ENOENT)))
+        say("%s: %s: in the way: the link is left out", pkgname, where);
       else {
-        int ok = !symlink(text, full);
+        int ok = !symlinkat(text, d, leaf);
         if (!ok) {
           /* (a filing system without links: a copy of the file it leads to, if it is one) */
           size_t n = 0;
-          char *bytes = stat(in_user, &st) == 0 && S_ISREG(st.st_mode) ? slurp(in_user, &n) : NULL;
-          int fd = bytes ? open(full, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, st.st_mode & 0777) : -1;
-          ok = fd >= 0 && write(fd, bytes, n) == (ssize_t)n;
-          if (fd >= 0 && close(fd)) ok = 0;
+          char *bytes = in_user ? slurp_at(td, tleaf, &n) : NULL;
+          ok = bytes && !fstatat(td, tleaf, &st, AT_SYMLINK_NOFOLLOW) && !write_new(d, leaf, st.st_mode & 0777, bytes, n);
           if (!ok) say("%s: the link %s: %s: left out", pkgname, where, strerror(errno));
           free(bytes);
         }
-        for (size_t k = 0; ok && k < pkgnames->n; k++)
-          if (!strcmp(pkgnames->v[k], pkgname)) push(lists->v[k], xstrdup(where));
+        if (ok && mine) push(mine, xstrdup(where));
       }
-      free(full);
-      free(in_user);
+      if (d >= 0) close(d);
+      if (td >= 0) close(td);
       free(in_system);
       free(text);
     }
@@ -1558,12 +1869,13 @@ static char *soname(const unsigned char *b, size_t len) {
   if (len < 64 || memcmp(b, "\x7f" "ELF", 4) || b[4] != 2 || b[5] != 1 || U16(18) != 62 || U16(16) != 3) return NULL;
   uint64_t phoff = U64(0x20), phent = U16(0x36), phnum = U16(0x38), dyn = 0, dynsz = 0, strtab = 0, name = 0;
   int have_dyn = 0, have_str = 0, have_name = 0;
-  if (phoff + phent * phnum > len) return NULL;
+  /* (each sum checked so that it cannot wrap: the file is the user's, and may be anything) */
+  if (phent < 56 || phoff > len || phent * phnum > len - phoff) return NULL;
   for (uint64_t i = 0; i < phnum; i++) {
     uint64_t p = phoff + i * phent;
     if (U32(p) == 2) { dyn = U64(p + 8); dynsz = U64(p + 32); have_dyn = 1; }
   }
-  if (!have_dyn || dyn + dynsz > len) return NULL;
+  if (!have_dyn || dyn > len || dynsz > len - dyn) return NULL;
   for (uint64_t d = dyn; d + 16 <= dyn + dynsz; d += 16) {
     uint64_t tag = U64(d), val = U64(d + 8);
     if (!tag) break;
@@ -1573,7 +1885,8 @@ static char *soname(const unsigned char *b, size_t len) {
   if (!have_str || !have_name) return NULL;
   for (uint64_t i = 0; i < phnum; i++) {
     uint64_t p = phoff + i * phent, vaddr = U64(p + 16), off = U64(p + 8), filesz = U64(p + 32);
-    if (U32(p) == 1 && strtab >= vaddr && strtab < vaddr + filesz) {
+    if (U32(p) == 1 && strtab >= vaddr && strtab - vaddr < filesz) {
+      if (off > len || name > len || strtab - vaddr > len) return NULL;
       uint64_t at = strtab - vaddr + off + name;
       if (at >= len) return NULL;
       size_t n = strnlen((const char *)b + at, len - at);
@@ -1610,19 +1923,18 @@ static int libcmp_desc(const void *a, const void *b) { return libcmp(*(char *con
 static void ldcache(void) {
   list sonames = { 0 };
   int mine = 0;
-  char *dir = fmt("%s/" LIBDIR, root);
-  DIR *d = opendir(dir);
+  int dfd = walk_dir(rootfd, LIBDIR, 0, NULL);
+  DIR *d = dfd < 0 ? NULL : fdopendir(dfd);
+  if (!d && dfd >= 0) close(dfd);
   struct dirent *de;
   while (d && (de = readdir(d))) {
     const char *s = strstr(de->d_name, ".so");
     if (!s || (s[3] && s[3] != '.')) continue;
     size_t n;
-    char *full = fmt("%s/%s", dir, de->d_name);
-    struct stat st;
-    char *bytes = !stat(full, &st) && S_ISREG(st.st_mode) ? slurp(full, &n) : NULL;
+    /* (the files themselves, not links: each library's link leads to a file of the same soname here) */
+    char *bytes = slurp_at(dirfd(d), de->d_name, &n);
     char *so = bytes ? soname((unsigned char *)bytes, n) : NULL;
     free(bytes);
-    free(full);
     if (!so) continue;
     int dup = 0;
     for (size_t i = 0; i < sonames.n && !dup; i++) dup = !strcmp(sonames.v[i], so);
@@ -1630,8 +1942,11 @@ static void ldcache(void) {
     else { push(&sonames, so); mine++; }
   }
   if (d) closedir(d);
-  char *cache = fmt("%s/etc/ld.so.cache", root);
-  if (!mine) { unlink(cache); return; }
+  if (!mine) {
+    int etc = walk_dir(rootfd, "etc", 0, NULL);
+    if (etc >= 0) { unlinkat(etc, "ld.so.cache", 0); close(etc); }
+    return;
+  }
   size_t len;
   unsigned char *sys = (unsigned char *)slurp(fmt("%s/etc/ld.so.cache", sysroot), &len);
   if (sys && len >= 48 && !memcmp(sys, "glibc-ld.so.cache1.1", 20)) {
@@ -1672,8 +1987,12 @@ static void ldcache(void) {
   buf all = { 0 };
   put(&all, out, head + entries);
   put(&all, strs.p, strs.n);
-  if (mkdirs(fmt("%s/etc", root))) die("%s/etc: %s", root, strerror(errno));
-  spill(cache, all.p, all.n);
+  int etc = walk_dir(rootfd, "etc", 1, NULL);
+  if (etc < 0) die("%s/etc: %s", root, strerror(errno));
+  char *shown = fmt("%s/etc/ld.so.cache", root);
+  spill_at(etc, "ld.so.cache", all.p, all.n, shown);
+  free(shown);
+  close(etc);
 }
 
 /* ---- The commands -------------------------------------------------------------------------------------------- */
@@ -1708,7 +2027,7 @@ static void about_programs(list *paths) {
    (GTK and D-Bus want one; made once, in the user's root, where blink finds it after OSSys's own /etc), the icon
    theme cache and gdk-pixbuf's loaders cache. The last two are made by Debian's own programs under blink, when they
    are installed (gtk-update-icon-cache, gdk-pixbuf-query-loaders), for the themes and loaders this run brought. */
-static int run_guest(const char *prog, char *const *args, const char *out) {
+static int run_guest(const char *prog, char *const *args, int out) {
   char *argv[16] = { "blink", (char *)prog };
   int n = 2;
   for (; *args && n < 14; args++) argv[n++] = *args;
@@ -1718,7 +2037,7 @@ static int run_guest(const char *prog, char *const *args, const char *out) {
   posix_spawn_file_actions_t fa;
   posix_spawn_file_actions_init(&fa);
   posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);
-  if (out) posix_spawn_file_actions_addopen(&fa, 1, out, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  if (out >= 0) posix_spawn_file_actions_adddup2(&fa, out, 1);
   else posix_spawn_file_actions_addopen(&fa, 1, "/dev/null", O_WRONLY, 0);
   int r = posix_spawn(&pid, "/usr/bin/blink", &fa, NULL, argv, environ);
   posix_spawn_file_actions_destroy(&fa);
@@ -1728,23 +2047,30 @@ static int run_guest(const char *prog, char *const *args, const char *out) {
 }
 
 static void machine_id(void) {
-  char *a = fmt("%s/etc/machine-id", root), *b = fmt("%s/var/lib/dbus/machine-id", root);
-  char *have = slurp(a, NULL);
-  if (!have) have = slurp(b, NULL);
+  int a = walk_dir(rootfd, "etc", 1, NULL), b = walk_dir(rootfd, "var/lib/dbus", 1, NULL);
+  char *have = slurp_at(a, "machine-id", NULL);
+  if (!have) have = slurp_at(b, "machine-id", NULL);
   char id[34];
   if (have && strlen(have) >= 32) { memcpy(id, have, 32); }
   else {
     unsigned char r[16];
     FILE *f = fopen("/dev/urandom", "r");
-    if (!f || fread(r, 1, 16, f) != 16) { if (f) fclose(f); return; }
+    if (!f || fread(r, 1, 16, f) != 16) {
+      if (f) fclose(f);
+      if (a >= 0) close(a);
+      if (b >= 0) close(b);
+      return;
+    }
     fclose(f);
     for (int i = 0; i < 16; i++) snprintf(id + 2 * i, 3, "%02x", r[i]);
   }
   id[32] = '\n';
   id[33] = 0;
   struct stat st;
-  if (stat(a, &st) && !mkdirs(fmt("%s/etc", root))) spill(a, id, 33);
-  if (stat(b, &st) && !mkdirs(fmt("%s/var/lib/dbus", root))) spill(b, id, 33);
+  if (a >= 0 && fstatat(a, "machine-id", &st, AT_SYMLINK_NOFOLLOW)) spill_at(a, "machine-id", id, 33, "etc/machine-id");
+  if (b >= 0 && fstatat(b, "machine-id", &st, AT_SYMLINK_NOFOLLOW)) spill_at(b, "machine-id", id, 33, "var/lib/dbus/machine-id");
+  if (a >= 0) close(a);
+  if (b >= 0) close(b);
 }
 
 static void triggers(list *paths) {
@@ -1766,20 +2092,84 @@ static void triggers(list *paths) {
       printf("Updating the icon cache of %s ...\n", (char *)themes.v[i] + 16);
       fflush(stdout);
       char *dir = fmt("%s/%s", root, (char *)themes.v[i]);
-      if (run_guest(tool, (char *[]){ "-q", "-f", "-t", dir, NULL }, NULL)) say("%s: the icon cache was not made", dir);
+      if (run_guest(tool, (char *[]){ "-q", "-f", "-t", dir, NULL }, -1)) say("%s: the icon cache was not made", dir);
     }
   char *query = fmt("%s/%s", root, qp);
   if (loaders && !access(query, X_OK) && !simulate) {
     printf("Updating gdk-pixbuf's loaders cache ...\n");
     fflush(stdout);
-    char *cache = fmt("%s/usr/lib/x86_64-linux-gnu/gdk-pixbuf-2.0/2.10.0/loaders.cache", root);
-    if (run_guest(query, (char *[]){ NULL }, cache)) say("gdk-pixbuf's loaders cache was not made");
+    /* (its output made afresh, by a walk from the root: nothing planted there is written through) */
+    const char *leaf;
+    int d = parent_of("usr/lib/x86_64-linux-gnu/gdk-pixbuf-2.0/2.10.0/loaders.cache", &leaf, 0, NULL), fd = -1;
+    if (d >= 0 && (!unlinkat(d, leaf, 0) || errno == ENOENT)) fd = openat(d, leaf, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
+    if (fd < 0 || run_guest(query, (char *[]){ NULL }, fd)) say("gdk-pixbuf's loaders cache was not made");
+    if (fd >= 0) close(fd);
+    if (d >= 0) close(d);
   }
 }
 
-static char *deb_cache(pkg *p) {
-  const char *base = strrchr(p->f[F_FILENAME], '/');
-  return fmt(CACHE "/%s", base ? base + 1 : p->f[F_FILENAME]);
+/* Before anything is fetched for an install. The index apt keeps is in the user's home, where Linux programs may
+   write, so it is not taken on its word: the kept InRelease is verified again (key, dates), the kept Packages
+   against the SHA-256 it gives, the system files' versions against that, and each chosen package's line in the
+   compact index must be the very line the verified Packages gives. */
+typedef struct { unsigned char *seen; } checking;
+static void check_one(char **f, void *ctx) {
+  checking *c = ctx;
+  char *line = stanza_line(f);
+  if (!line) return;
+  root_seen(f, c->seen);
+  for (size_t i = 0; i < chosen.n; i++) {
+    pkg *p = ((want *)chosen.v[i])->p;
+    if (!p->verified && !strcmp(p->f[F_NAME], f[F_NAME]) && !strcmp(p->line, line)) p->verified = 1;
+  }
+  free(line);
+}
+static void verify_chosen(void) {
+  size_t ilen, plen;
+  char *msg = slurp_at(statefd, "InRelease", &ilen), *packages = slurp_at(statefd, "Packages", &plen);
+  if (!msg || !packages) die("the index in %s/var/lib/apt is not whole: run %s update", root, me);
+  char *text = trusted_release(msg), got[65], sha[65];
+  sha256_mem(packages, plen, got);
+  int ok = 0;
+  for (int w = 0; w < 3 && !ok; w++) ok = signed_sum(text, w, sha, NULL) && !strcmp(sha, got);
+  if (!ok) die("the index kept in %s/var/lib/apt does not match the SHA-256 its signed InRelease gives it: refused (run %s update)", root, me);
+  checking c = { must(calloc(rootpkgs.n + 1, 1)) };
+  stanzas(packages, plen, check_one, &c);
+  root_check(c.seen);
+  for (size_t i = 0; i < chosen.n; i++) {
+    pkg *p = ((want *)chosen.v[i])->p;
+    if (!p->verified)
+      die("%s: its line in the index kept in %s/var/lib/apt is not the one Debian's signed index gives: refused, and nothing is installed (run %s update)",
+          p->f[F_NAME], root, me);
+  }
+  free(c.seen);
+  free(packages);
+  free(msg);
+  free(text);
+}
+
+/* The name a package is kept by in /tmp/apt: its name and its SHA-256 (both checked: nothing of the Filename). */
+static char *deb_cache(pkg *p) { return fmt("%s_%s.deb", p->f[F_NAME], p->f[F_SHA256]); }
+
+/* The bytes of a package kept in /tmp/apt, if they are the package (the SHA-256 the verified index gives), else NULL. */
+static char *kept_deb(pkg *p, size_t *len) {
+  char *keep = deb_cache(p), got[65];
+  char *bytes = slurp_at(cachefd, keep, len);
+  if (bytes) {
+    sha256_mem(bytes, *len, got);
+    if (strcmp(got, p->f[F_SHA256])) { free(bytes); bytes = NULL; }
+  }
+  free(keep);
+  return bytes;
+}
+
+/* Removes `path` (inside the root), a directory if it is empty, reached from the root without a link. */
+static void rmdir_in_root(const char *path) {
+  const char *leaf;
+  int d = parent_of(path, &leaf, 0, NULL);
+  if (d < 0) return;
+  unlinkat(d, leaf, AT_REMOVEDIR);
+  close(d);
 }
 
 static void install(char **args, int n) {
@@ -1829,21 +2219,28 @@ static void install(char **args, int n) {
   printf("%zu newly installed. Need to get %s of archives. After this operation, %s of additional disk space will be used.\n", chosen.n, mib(down), mib(space));
   if (simulate) return;
   if (!ask("Do you want to continue?")) { puts("Abort."); exit(1); }
-  if (mkdirs(CACHE) || mkdirs(fmt("%s/info", state))) die("cannot make " CACHE " or %s/info: %s", state, strerror(errno));
-  /* every package fetched and checked before anything is put in */
+  open_cache();
+  int info = info_dir(1);
+  if (info < 0) die("cannot make %s/var/lib/apt/info: %s", root, strerror(errno));
+  /* the chosen packages' lines checked against Debian's signed index, then every package fetched (or taken from
+     /tmp/apt only if its bytes are the package) and checked before anything is put in */
+  verify_chosen();
   for (size_t i = 0; i < chosen.n; i++) {
     pkg *p = ((want *)chosen.v[i])->p;
-    char *file = deb_cache(p), got[65];
-    if (access(file, F_OK)) {
+    size_t len;
+    char *bytes = kept_deb(p, &len), *keep = deb_cache(p), got[65];
+    if (!bytes) {
       printf("Get:%zu %s/%s %s [%s]\n", i + 1, archive_base, p->f[F_FILENAME], p->f[F_VERSION], mib(strtod(p->f[F_SIZE], NULL)));
       fflush(stdout);
-      if (get(p->f[F_FILENAME], file)) die("nothing is installed");
+      if (!(bytes = get(p->f[F_FILENAME], keep, &len))) die("nothing is installed");
+      sha256_mem(bytes, len, got);
+      if (strcmp(got, p->f[F_SHA256])) {
+        unlinkat(cachefd, keep, 0);
+        die("%s does not match the SHA-256 the signed index gives it: refused, and nothing is installed", p->f[F_FILENAME]);
+      }
     }
-    if (sha256_file(file, got) || strcmp(got, p->f[F_SHA256])) {
-      unlink(file);
-      die("%s does not match the SHA-256 the signed index gives it: refused, and nothing is installed", file);
-    }
-    free(file);
+    free(bytes);
+    free(keep);
   }
   list lists = { 0 }, pkgnames = { 0 }, all = { 0 };
   for (size_t i = chosen.n; i-- > 0;) { /* what is needed first */
@@ -1851,8 +2248,12 @@ static void install(char **args, int n) {
     pkg *p = w->p;
     printf("Unpacking %s (%s) ...\n", p->f[F_NAME], p->f[F_VERSION]);
     fflush(stdout);
-    char *file = deb_cache(p);
-    if (unpack(file, p->f[F_NAME])) die("%s is not installed (nor what came after it)", p->f[F_NAME]);
+    /* (checked again as it is read, and unpacked from those very bytes) */
+    size_t len;
+    char *bytes = kept_deb(p, &len);
+    if (!bytes) die("%s changed in " CACHE " after it was checked: refused, and it is not installed (nor what came after it)", p->f[F_FILENAME]);
+    if (unpack(bytes, len, p->f[F_FILENAME], p->f[F_NAME])) die("%s is not installed (nor what came after it)", p->f[F_NAME]);
+    free(bytes);
     list *mine = must(calloc(1, sizeof *mine));
     for (size_t k = 0; k < made.n; k++) push(mine, made.v[k]);
     made.n = 0;
@@ -1865,7 +2266,6 @@ static void install(char **args, int n) {
     s->provides = p->f[F_PROVIDES];
     s->depends = *p->f[F_PREDEPENDS] && *p->f[F_DEPENDS] ? fmt("%s, %s", p->f[F_PREDEPENDS], p->f[F_DEPENDS]) : *p->f[F_PREDEPENDS] ? p->f[F_PREDEPENDS] : p->f[F_DEPENDS];
     push(&installed, s);
-    free(file);
   }
   make_links(&lists, &pkgnames);
   for (size_t i = 0; i < lists.n; i++) {
@@ -1873,7 +2273,10 @@ static void install(char **args, int n) {
     buf b = { 0 };
     put(&b, "", 0);
     for (size_t k = 0; k < l->n; k++) { puts_(&b, l->v[k]); put(&b, "\n", 1); }
-    spill(fmt("%s/info/%s.list", state, (char *)pkgnames.v[i]), b.p, b.n);
+    char *name = fmt("%s.list", (char *)pkgnames.v[i]), *shown = fmt("%s/var/lib/apt/info/%s", root, name);
+    spill_at(info, name, b.p, b.n, shown);
+    free(name);
+    free(shown);
     for (size_t k = 0; k < l->n; k++) push(&all, l->v[k]);
   }
   write_status();
@@ -1941,32 +2344,41 @@ static void remove_(char **args, int n) {
   if (simulate) return;
   if (!ask("Do you want to continue?")) { puts("Abort."); exit(1); }
   list dirs = { 0 };
+  int info = info_dir(0);
   for (size_t i = 0; i < go.n; i++) {
     inst *p = go.v[i];
     printf("Removing %s (%s) ...\n", p->name, p->version);
-    char *lf = fmt("%s/info/%s.list", state, p->name), *t = slurp(lf, NULL);
-    list paths = { 0 };
-    for (char *line = t ? strtok(t, "\n") : NULL; line; line = strtok(NULL, "\n")) push(&paths, line);
-    /* files first, then directories deepest first, each only if empty */
-    for (size_t k = 0; k < paths.n; k++) {
-      char *pth = paths.v[k];
-      if (pth[strlen(pth) - 1] == '/') continue;
-      char *full = fmt("%s/%s", root, pth);
-      if (unlink(full) && errno != ENOENT) say("%s: %s", full, strerror(errno));
-      free(full);
+    char *lname = fmt("%s.list", p->name), *t = slurp_at(info, lname, NULL);
+    /* files first (directories after, deepest first, each only if empty). A line apt could not have written (out of
+       the root, absolute, with "..", in apt's own state) is not acted on, and each file is reached from the root
+       without following a link: the list is in the user's home, where Linux programs can write. */
+    for (char *line = t ? strtok(t, "\n") : NULL; line; line = strtok(NULL, "\n")) {
+      size_t l = strlen(line);
+      int isdir = line[l - 1] == '/';
+      if (isdir) line[l - 1] = 0;
+      if (!listed_ok(line)) { say("%s: \"%s\" in its list is not a path inside %s apt could have written: left as it is", p->name, line, root); continue; }
+      if (isdir) { push(&dirs, line); continue; }
+      const char *leaf;
+      int d = parent_of(line, &leaf, 0, NULL);
+      if (d < 0) {
+        if (errno != ENOENT) say("%s/%s: a link or a file is in the way: left as it is", root, line);
+        continue;
+      }
+      if (unlinkat(d, leaf, 0) && errno != ENOENT) say("%s/%s: %s", root, line, strerror(errno));
+      close(d);
     }
-    for (size_t k = 0; k < paths.n; k++)
-      if (((char *)paths.v[k])[strlen(paths.v[k]) - 1] == '/') push(&dirs, paths.v[k]);
-    unlink(lf);
+    if (info >= 0) unlinkat(info, lname, 0);
+    free(lname);
   }
+  if (info >= 0) close(info);
   /* then the directories, deepest first, each only if nothing is left in it (another package's files may be) */
   qsort(dirs.v, dirs.n, sizeof *dirs.v, by_text);
-  for (size_t k = dirs.n; k-- > 0;) rmdir(fmt("%s/%s", root, (char *)dirs.v[k]));
+  for (size_t k = dirs.n; k-- > 0;) rmdir_in_root(dirs.v[k]);
   write_status();
   ldcache();
   /* the root's own directories, if nothing is left in them */
   const char *const own[] = { "var/lib/apt/info", "etc", NULL };
-  for (int k = 0; own[k]; k++) rmdir(fmt("%s/%s", root, own[k]));
+  for (int k = 0; own[k]; k++) rmdir_in_root(own[k]);
 }
 
 static void list_(char **args, int n, int only_installed) {
@@ -1981,7 +2393,7 @@ static void list_(char **args, int n, int only_installed) {
     return;
   }
   need_index();
-  char *all = slurp(fmt("%s/packages", state), NULL);
+  char *all = slurp_at(statefd, "packages", NULL);
   if (!all) die("no index: run %s update", me);
   for (char *line = all, *nl; *line; line = nl + 1) {
     if (!(nl = strchr(line, '\n'))) break;
@@ -2000,7 +2412,7 @@ static void list_(char **args, int n, int only_installed) {
 
 static void search(char **args, int n) {
   need_index();
-  if (!descs && !(descs = slurp(fmt("%s/descriptions", state), NULL))) die("no index: run %s update", me);
+  if (!descs && !(descs = slurp_at(statefd, "descriptions", NULL))) die("no index: run %s update", me);
   load_index();
   for (char *line = descs; *line;) {
     char *nl = strchr(line, '\n');
@@ -2083,12 +2495,11 @@ int main(int argc, char **argv) {
     else args[n++] = argv[i];
   }
   if (!cmd) usage(100);
-  sysroot = getenv("OSSYS_APT_SYSTEM") ? getenv("OSSYS_APT_SYSTEM") : SYSTEM_ROOT;
+  sysroot = TEST_ENV("OSSYS_APT_SYSTEM") ? TEST_ENV("OSSYS_APT_SYSTEM") : SYSTEM_ROOT;
   const char *home = getenv("HOME");
-  root = getenv("OSSYS_APT_ROOT") ? getenv("OSSYS_APT_ROOT") : fmt("%s/linux", home && *home ? home : "/home");
-  state = fmt("%s/var/lib/apt", root);
+  root = TEST_ENV("OSSYS_APT_ROOT") ? TEST_ENV("OSSYS_APT_ROOT") : fmt("%s/linux", home && *home == '/' ? home : "/home");
   read_system();
-  archive_base = getenv("OSSYS_APT_ARCHIVE") ? getenv("OSSYS_APT_ARCHIVE") : fmt("https://snapshot.debian.org/archive/debian/%s", snapshot);
+  archive_base = TEST_ENV("OSSYS_APT_ARCHIVE") ? TEST_ENV("OSSYS_APT_ARCHIVE") : fmt("https://snapshot.debian.org/archive/debian/%s", snapshot);
   if (!strcmp(cmd, "update")) update();
   else if (!strcmp(cmd, "install")) { if (!n) die("install: which packages?"); install(args, n); }
   else if (!strcmp(cmd, "remove") || !strcmp(cmd, "purge")) { if (!n) die("remove: which packages?"); remove_(args, n); }
@@ -2096,10 +2507,12 @@ int main(int argc, char **argv) {
   else if (!strcmp(cmd, "search")) { if (!n) die("search: which words?"); search(args, n); }
   else if (!strcmp(cmd, "show")) { if (!n) die("show: which packages?"); show(args, n); }
   else if (!strcmp(cmd, "clean")) {
-    DIR *d = opendir(CACHE);
+    open_cache();
+    int fd = fcntl(cachefd, F_DUPFD_CLOEXEC, 0);
+    DIR *d = fd < 0 ? NULL : fdopendir(fd);
     struct dirent *de;
     while (d && (de = readdir(d)))
-      if (de->d_name[0] != '.') unlink(fmt(CACHE "/%s", de->d_name));
+      if (de->d_name[0] != '.') unlinkat(cachefd, de->d_name, 0);
     if (d) closedir(d);
   } else { say("unknown command %s", cmd); usage(100); }
   return 0;

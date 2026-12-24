@@ -114,7 +114,9 @@ Blink and every Linux program under it are confined (since 22 Dec 2026): held
 by OSSys's kernel and FileSwitch to what the personality's manifest
 (`/usr/lib/personalities/linux-x86_64.json`, the base's) names, whatever the
 program, or Blink, does. They see `/home` and `/tmp` (read and write; but
-`/home/!Boot`, the Filer's start-up files and the Choices, read-only),
+`/home/!Boot`, the Filer's start-up files and the Choices, read-only, and its
+suspended sessions and Recovery not at all: FileSwitch's rule for every confined
+personality, by any spelling, ADR 0108),
 `/usr/systems/linux`, `/proc`, the devices and pseudo-terminals, and of
 OSSys's own files only the users, the name service's configuration, fonts,
 X's locale tables and terminfo: nothing else of OSSys's tree, so in the order
@@ -123,8 +125,12 @@ mounted elsewhere than under `/home` or `/tmp` are not there for them. They
 start only Linux programs and OSSys's `sh` and `bash` (for scripts, run
 confined alike), so a script's other commands must be Debian's, installed
 with apt. They reach the network, one another's sockets and the X display
-(`/tmp/.X11-unix`), not other programs' sockets or loopback services, and
-see and signal only one another. A static program still runs for anyone,
+(`/tmp/.X11-unix`, Xossys's listener alone), not other programs' sockets or
+loopback services, and see and signal only their own tree (each start of a
+Linux program is one): in `/proc` only its processes, in `/dev/pts` only the
+terminals it made or its session took. Xossys knows their connections as
+confined and refuses them XTEST and synthetic key, button and motion events to
+windows not their own; they can still read other clients' windows. A static program still runs for anyone,
 held to the same reach. `docs/emulation.md` in the documentation and ADR 0098.
 
 ## apt: Debian's packages in your home
@@ -149,10 +155,31 @@ To run installed programs by name, add to `~/.bashrc`:
 (OSSys's own programs of the same name come first; apt says which.)
 
 - **Trust.** `InRelease` is checked against Debian's archive key for trixie,
-  compiled in (`ports/apt/debian-archive-key-13.asc`), the index against the
-  SHA-256 the signed `InRelease` gives it, each package against the SHA-256 the
-  index gives it. A package that does not match is refused and deleted, and
-  nothing is installed.
+  compiled in (`ports/apt/debian-archive-key-13.asc`); its `Date` must not be
+  after the snapshot's time, nor its `Valid-Until` (if it has one) before it.
+  The index is checked against the SHA-256 the signed `InRelease` gives it,
+  and must list each of the system files' packages at the version they have,
+  so an older `InRelease` signed by the same key (an older point release's) is
+  refused. Each package is checked against the SHA-256 the index gives it. A
+  package that does not match is refused and deleted, and nothing is
+  installed. Each is checked in memory and used from those same bytes. The
+  image's apt takes no archive or key from the environment: only the recipe's
+  test build (`apt-test`, never in the image) reads `OSSYS_APT_ARCHIVE` and
+  `OSSYS_APT_KEY`.
+- **Confined.** apt is marked as the personality `linux-x86_64`'s program, as
+  blink is, so the kernel holds it, and whatever it starts, to a Linux
+  program's reach: it can do nothing a Linux program could not. Its state and
+  its downloads are inside that reach, so it does not trust them. Before an
+  install, the kept `InRelease` is verified again, and the kept `Packages`
+  against it. Each chosen package's line in the compact index must be the line
+  the verified `Packages` gives. A download kept in `/tmp/apt` is used only if
+  its bytes have the verified SHA-256. Every path from a package, from the
+  index or from a list at `remove` must lie inside `~/linux`; a list line that
+  does not is left alone and reported. The root is walked a name at a time
+  with `O_NOFOLLOW` for every file, so a link in the way is refused (one put
+  there between two steps of the walk is not seen: OSSys's directory
+  descriptors stand for paths; being confined, apt could then reach no more
+  than the program that put it there).
 - **Nothing of a package is run.** Maintainer scripts are not run; apt says
   so, in one line, of a `postinst` that does more than `ldconfig` (apt makes
   `~/linux/etc/ld.so.cache` itself, for the system files' libraries and
@@ -166,8 +193,10 @@ To run installed programs by name, add to `~/.bashrc`:
   `SATISFIED` in `ports/apt/apt.c`) satisfy dependencies without being
   installed: OSSys's own come first on every path anyway.
 - **Where things are.** `~/linux/var/lib/apt`: the index (`packages`,
-  `packages.idx`, `provides`, `descriptions`, `release`; about 34 MB),
-  `status` and `info/<package>.list`. Downloads in `/tmp/apt`.
+  `packages.idx`, `provides`, `descriptions`, `release`; about 34 MB), the
+  signed `InRelease` and the `Packages` it names, as fetched (about 10 MB more),
+  `status` and `info/<package>.list`. Downloads in `/tmp/apt`, by package
+  name and SHA-256.
 - **Fetching.** Debian's archive sends no CORS headers, so a page's fetch
   cannot read it: in a browser apt needs OSSys's network relay (the site's,
   or the `ossys-netd` helper), and says so. The `ossys` command in Node
@@ -178,9 +207,11 @@ To run installed programs by name, add to `~/.bashrc`:
 `pnpm ports`, in the base, runs its recipes (`component.json`'s `ports`)
 after the base's own: `ports/linux-root/build.sh`, then `ports/apt/build.sh`,
 which compiles `apt.c` with the ports' libarchive, liblzma, libbz2, zlib and
-OpenSSL's libcrypto into the image's `/usr/bin/apt`. The root's recipe fetches each package
-named in `ports/linux-root/packages.lock` from one dated snapshot of Debian's
-archive on snapshot.debian.org (so the bytes never change), checks it by
+OpenSSL's libcrypto into the image's `/usr/bin/apt` (and `apt-test`, the
+tests' build, into `.cache/ports/apt-test`, outside the image). The root's
+recipe fetches each package named in `ports/linux-root/packages.lock` from
+one dated snapshot of Debian's archive on snapshot.debian.org (so the bytes
+never change), checks it by
 SHA-256, unpacks it with `ar` and `tar` (no root, no maintainer scripts,
 nothing of the root's run), keeps what is wanted, and stages the tree in the
 base's `.cache/ports/systems/linux`, outside what goes into the image whole.
@@ -202,10 +233,14 @@ which reads Debian's indices at that snapshot and writes `packages.lock`
 
 ## Tests
 
-`tests/apt.test.ts`: apt against an archive made at test time (made-up
-packages, a key of the test's own): resolving, installing and running through
-blink, the safety of unpacking, refusing what is not signed or does not
-match, removing, and the line for someone outside the group; one more test,
+`tests/apt.test.ts`: apt (the recipe's `apt-test`) against an archive made
+at test time (made-up packages, a key of the test's own): resolving,
+installing and running through blink, the safety of unpacking (`..`, absolute
+paths, links out), refusing what is not signed, is not the snapshot's (dates,
+the system files' versions) or does not match, what a Linux program could
+plant (a forged line in the kept index with a package for it, a forged list
+line at `remove`, a link in `~/linux`), removing, and the line for someone
+outside the group (the image's apt); one more test,
 `[internet]`, uses Debian's own archive, only in the full check or by hand.
 `tests/linux.test.ts`: the staged root, and x86-64 programs dynamically linked
 with glibc, built at test time by the build machine's gcc and g++ and run by
