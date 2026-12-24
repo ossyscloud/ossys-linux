@@ -218,14 +218,17 @@ describe.skipIf(!inImage)("the programs in the root", () => {
     expect(await inRoot(dir, "/bin/python drive.py 'Load average' /usr/systems/linux/usr/bin/htop")).toMatchObject({ code: 0, text: "drew ended 0\n" });
   }, 300_000);
 
-  it("finds Linux's programs by name for a member of the group linux, after OSSys's own", async () => {
-    // (No PATH of the test's own: the Env module's, as a Terminal's shell has it. Outside the group, nothing more on it.)
-    const plain = (img?: string) => new Promise<string>((done) => execFile("node", [main, "run", "--no-cache", ...(img ? ["--image", img] : []), "/bin/bash", "-c",
-      "echo $PATH; command -v htop man gcc ls grep python; gcc --version | head -n 1; htop --version | head -n 1"], { timeout: 120_000 }, (_e, stdout, stderr) => done(stdout + stderr)));
-    expect(await plain()).toBe(["/bin:/usr/bin:/home/.npm-global/bin:/usr/systems/linux/usr/bin", ...["htop", "man", "gcc"].map((p) => `/usr/systems/linux/usr/bin/${p}`), "/bin/ls", "/bin/grep", "/bin/python",
-      "gcc (Debian 14.2.0-19) 14.2.0", "htop 3.4.1", ""].join("\n"));
+  it("leaves Linux's programs off PATH, even for a member of the group linux, until the user puts them there", async () => {
+    // (No PATH of the test's own: the Env module's, as a Terminal's shell has it, the same in the group and outside it.
+    // A program of OSSys's own searching PATH, as CMake does for cc, must not find the root's.)
+    const plain = (script: string, img?: string) => new Promise<string>((done) => execFile("node", [main, "run", "--no-cache", ...(img ? ["--image", img] : []), "/bin/bash", "-c",
+      script], { timeout: 120_000 }, (_e, stdout, stderr) => done(stdout + stderr)));
+    const look = "echo $PATH; command -v cc gcc htop man make ls python";
+    expect(await plain(look)).toBe(["/bin:/usr/bin:/home/.npm-global/bin", "/usr/bin/make", "/bin/ls", "/bin/python", ""].join("\n"));
+    expect(await plain(`export PATH="$PATH:/usr/systems/linux/usr/bin"; command -v gcc htop make; gcc --version | head -n 1; man ls | head -n 4 | tail -n 1`)).toBe(
+      ["/usr/systems/linux/usr/bin/gcc", "/usr/systems/linux/usr/bin/htop", "/usr/bin/make", "gcc (Debian 14.2.0-19) 14.2.0", "       ls - list directory contents", ""].join("\n"));
     symlinkSync(image, join(dir, "img"));
-    expect((await plain(join(dir, "img"))).split("\n").slice(0, 4)).toEqual(["/bin:/usr/bin:/home/.npm-global/bin", "/bin/ls", "/bin/grep", "/bin/python"]);
+    expect(await plain(look, join(dir, "img"))).toBe(["/bin:/usr/bin:/home/.npm-global/bin", "/usr/bin/make", "/bin/ls", "/bin/python", ""].join("\n"));
   }, 300_000);
 
   it("compiles and links an X Toolkit program with the root's X headers (Xlib, Xext, Xt, Xmu, Xaw)", async () => {
