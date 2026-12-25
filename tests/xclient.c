@@ -1,6 +1,11 @@
 /* An Xlib and Xft client with its own declarations (the root has the libraries, not their headers): a window,
    a red rectangle, a line of text by Xft; then a key press sent to the root window, another client's, which Xossys
-   refuses a confined program (BadAccess, from SendEvent); prints what it drew and whether the key was refused, and waits. */
+   refuses a confined program (BadAccess, from SendEvent); prints what it drew and whether the key was refused. Then
+   what Xossys refuses it of others' input and windows (the root's here): the keyboard and the pointer grabbed
+   (AlreadyGrabbed), a key and a button grabbed (BadAccess), the focus moved (left as it was), key events selected
+   (left out), the root's image read (BadAccess), and the keys' state (all up); prints those. Then, once the desktop
+   gives its window the keyboard, grabs the keyboard and the pointer on its own window as a menu does; prints whether
+   they were taken, and waits. */
 #include <stdio.h>
 #include <unistd.h>
 typedef struct _XDisplay Display;
@@ -35,8 +40,35 @@ typedef struct { int type; Display *display; unsigned long resourceid, serial; u
 typedef int (*XErrorHandler)(Display *, XErrorEvent *);
 XErrorHandler XSetErrorHandler(XErrorHandler);
 int XSendEvent(Display *, Window, int, long, XEvent *);
-static int refused;
-static int on_error(Display *d, XErrorEvent *e) { (void)d; if (e->error_code == 10 && e->request_code == 25) refused++; return 0; }
+int XGrabKeyboard(Display *, Window, int, int, int, unsigned long);
+int XGrabPointer(Display *, Window, int, unsigned, int, int, Window, unsigned long, unsigned long);
+int XGrabKey(Display *, int, unsigned, Window, int, int, int);
+int XGrabButton(Display *, unsigned, unsigned, Window, int, unsigned, int, int, Window, unsigned long);
+int XSetInputFocus(Display *, Window, int, unsigned long);
+int XGetInputFocus(Display *, Window *, int *);
+void *XGetImage(Display *, Drawable, int, int, unsigned, unsigned, unsigned long, int);
+int XQueryKeymap(Display *, char[32]);
+typedef struct {
+  int x, y, width, height, border_width, depth;
+  Visual *visual;
+  Window root;
+  int class_, bit_gravity, win_gravity, backing_store;
+  unsigned long backing_planes, backing_pixel;
+  int save_under;
+  Colormap colormap;
+  int map_installed, map_state;
+  long all_event_masks, your_event_mask, do_not_propagate_mask;
+  int override_redirect;
+  void *screen;
+} XWindowAttributes;
+int XGetWindowAttributes(Display *, Window, XWindowAttributes *);
+static int refused, errors[128];
+static int on_error(Display *d, XErrorEvent *e) {
+  (void)d;
+  if (e->error_code == 10 && e->request_code == 25) refused++;
+  if (e->error_code == 10 && e->request_code < 128) errors[e->request_code]++;
+  return 0;
+}
 
 int main(void) {
   Display *d = XOpenDisplay(NULL);
@@ -44,7 +76,7 @@ int main(void) {
   int s = XDefaultScreen(d);
   Window w = XCreateSimpleWindow(d, XDefaultRootWindow(d), 0, 0, 240, 100, 0, 0, 0xffffff);
   XStoreName(d, w, "linux-x");
-  XSelectInput(d, w, 1L << 15); /* ExposureMask */
+  XSelectInput(d, w, (1L << 15) | (1L << 21)); /* ExposureMask, FocusChangeMask */
   XMapWindow(d, w);
   XEvent e;
   do XNextEvent(d, &e); while (e.type != 12); /* Expose */
@@ -68,6 +100,37 @@ int main(void) {
   XSendEvent(d, XDefaultRootWindow(d), 0, 0, &key);
   XSync(d, 0);
   printf("drawn, font %s; a key to another window %s\n", family, refused ? "refused" : "sent");
+  /* Others' input: the root is the server's, no window of this client's. */
+  Window root = XDefaultRootWindow(d), was, now;
+  int revert;
+  int kbd = XGrabKeyboard(d, root, 0, 1, 1, 0), ptr = XGrabPointer(d, root, 0, 4, 1, 1, 0, 0, 0);
+  XGrabKey(d, 38, 0, root, 0, 1, 1);
+  XGrabButton(d, 1, 0, root, 0, 4, 1, 1, 0, 0);
+  XGetInputFocus(d, &was, &revert);
+  XSetInputFocus(d, root, 1, 0);
+  XSelectInput(d, root, 1 | 2 | 4 | 8 | (1L << 22)); /* key and button presses and releases; property changes */
+  XSync(d, 0);
+  XGetInputFocus(d, &now, &revert);
+  XWindowAttributes a;
+  XGetWindowAttributes(d, root, &a);
+  void *image = XGetImage(d, root, 0, 0, 4, 4, ~0UL, 2);
+  XSync(d, 0);
+  char keys[32];
+  int down = 0;
+  XQueryKeymap(d, keys);
+  for (int i = 0; i < 32; i++) down |= keys[i];
+  /* (GrabKey is request 33, GrabButton 28. Xlib hands no BadAccess to a request with a reply to the handler: GetImage
+     gives NULL.) */
+  printf("others' input: keyboard grab %s, pointer grab %s, key grab %s, button grab %s, focus %s, root's key events %s, its "
+         "property changes %s, root's image %s, keys %s\n", kbd == 1 ? "refused" : "taken", ptr == 1 ? "refused" : "taken",
+         errors[33] ? "refused" : "taken", errors[28] ? "refused" : "taken", now == was ? "kept" : "moved",
+         a.your_event_mask & 15 ? "selected" : "left out", a.your_event_mask & (1L << 22) ? "selected" : "left out",
+         image ? "read" : "refused", down ? "seen" : "all up");
+  /* Its own window, once the desktop gives it the keyboard: a menu's grabs, taken. */
+  do XNextEvent(d, &e); while (e.type != 9); /* FocusIn */
+  int mine_k = XGrabKeyboard(d, w, 0, 1, 1, 0), mine_p = XGrabPointer(d, w, 0, 4, 1, 1, 0, 0, 0);
+  XSync(d, 0);
+  printf("its own window: keyboard grab %s, pointer grab %s\n", mine_k == 0 ? "taken" : "refused", mine_p == 0 ? "taken" : "refused");
   fflush(stdout);
   for (;;) pause();
 }

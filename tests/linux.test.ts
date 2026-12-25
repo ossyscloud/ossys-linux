@@ -263,7 +263,7 @@ describe.skipIf(!inImage || !existsSync(new URL("usr/bin/Xossys", x11)))("an X c
     if (dir) rmSync(dir, { recursive: true, force: true });
   });
 
-  it("opens a window and draws in it, with Xlib and with Xft's text in one of OSSys's fonts; may not send another window a key", async () => {
+  it("opens a window and draws in it, with Xlib and with Xft's text in one of OSSys's fonts; may not send another window a key, grab others' input or read their windows", async () => {
     const lib = (n: string) => new URL(`usr/lib/x86_64-linux-gnu/${n}`, `file://${staged}`);
     const files: Record<string, URL> = {
       ...systemFiles(), ...filesOf(new URL("usr/", x11), "usr"),
@@ -284,6 +284,9 @@ describe.skipIf(!inImage || !existsSync(new URL("usr/bin/Xossys", x11)))("an X c
       s.host.type("/usr/bin/xstart /usr/bin/blink /tmp/xclient\r");
       await wait(() => s.host.output().includes("drawn, font "), "the client did not draw", s, 120_000);
       expect(s.host.output()).toContain("drawn, font DejaVu Sans; a key to another window refused\n");
+      // Nor take others' input or read their windows (the root's): grabs refused, the focus kept, key events left out.
+      await wait(() => s.host.output().includes("others' input: "), "the client did not try others' input", s, 30_000);
+      expect(s.host.output()).toContain("others' input: keyboard grab refused, pointer grab refused, key grab refused, button grab refused, focus kept, root's key events left out, its property changes selected, root's image refused, keys all up\n");
       const open = s.host.displayed.findLast((c) => c.type === "window-open" && (c as { title?: string }).title === "linux-x") as { id: number } | undefined;
       expect(open, "a desktop window for the X window").toBeDefined();
       // (What the server has presented of the window: the red rectangle, and Xft's dark glyphs on white beside it.)
@@ -299,6 +302,10 @@ describe.skipIf(!inImage || !existsSync(new URL("usr/bin/Xossys", x11)))("an X c
       for (let y = 10; y < 60; y++) for (let x = 85; x < 235; x++) if ((pixel(x, y) & 0xff) < 0x60 && pixel(x, y) >> 16 < 0x60) dark++;
       expect(dark, "Xft's text").toBeGreaterThan(100);
       expect(pixel(200, 90)).toBe(0xffffff);
+      // Its own window, given the keyboard by the desktop: a menu's grabs are taken there.
+      s.host.user({ type: "input", id: open!.id, kind: "focus-in", x: 0, y: 0, button: 0, buttons: 0, clicks: 0, location: 0, mods: 0, repeat: false, dx: 0, dy: 0, time: 0, text: "", code: "", key: "" });
+      await wait(() => s.host.output().includes("its own window: "), "the client did not grab in its own window", s, 30_000);
+      expect(s.host.output()).toContain("its own window: keyboard grab taken, pointer grab taken\n");
     } finally { stop(); }
   }, 240_000);
 });
