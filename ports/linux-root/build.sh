@@ -30,7 +30,8 @@ here="$(port linux-root)"
 stage="$ports/systems/linux"
 # The image's fonts as OSSys's fontconfig configuration names them (components/ossys-lgpl's gtk3 runtime), for the
 # cache below: they are part of what the root is built from.
-fontdirs=$(sed -n 's|^ *<dir>\(/usr/share/fonts/[^<]*\)</dir>.*|\1|p' "$out/etc/fonts/fonts.conf" 2>/dev/null)
+# (No fonts.conf, when the component that installs it, ossys-lgpl, is absent or not yet built: no fonts, no cache.)
+fontdirs=$(sed -n 's|^ *<dir>\(/usr/share/fonts/[^<]*\)</dir>.*|\1|p' "$out/etc/fonts/fonts.conf" 2>/dev/null || true)
 fontfiles=$(for d in $fontdirs; do [ -d "$out$d" ] && find "$out$d" -type f; done | sort)
 up_to_date linux-root "$here/packages.lock" "$here"/tools/*.ts $( [ -n "$fontdirs" ] && echo "$out/etc/fonts/fonts.conf") $fontfiles \
   && [ -f "$stage/usr/share/doc/PACKAGES" ] && exit 0
