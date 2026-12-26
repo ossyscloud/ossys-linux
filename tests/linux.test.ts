@@ -98,9 +98,10 @@ int main(int argc, char **argv) {
 
 describe.skipIf(!inImage || !have("gcc") || !have("g++"))("x86-64 programs linked with glibc, on the whole stack", () => {
   let dir = "";
-  const run = (args: string[], img?: string): Promise<{ code: number; text: string }> =>
+  // (`confine`: as the user who chose to confine Linux programs, Configure ▸ System (ADR 0138); they are not, by default.)
+  const run = (args: string[], img?: string, confine = true): Promise<{ code: number; text: string }> =>
     new Promise((done) => {
-      execFile("node", [main, "run", "--no-cache", ...(img ? ["--image", img] : []), "--mount", `${dir}:/tmp/x86`, ...args], { timeout: 120_000 }, (e, stdout, stderr) =>
+      execFile("node", [main, "run", "--no-cache", ...(img ? ["--image", img] : []), ...(confine ? ["--option", "personalities.confined=linux-x86_64"] : []), "--mount", `${dir}:/tmp/x86`, ...args], { timeout: 120_000 }, (e, stdout, stderr) =>
         done({ code: e ? (typeof e.code === "number" ? e.code : -1) : 0, text: stdout + stderr }));
     });
 
@@ -131,6 +132,20 @@ describe.skipIf(!inImage || !have("gcc") || !have("g++"))("x86-64 programs linke
     // (Blink itself runs for anyone, held to the personality's reach (program-for-all). Its setlocale finds no C.UTF-8 without the root: glibc reads locales from files.)
     expect(await run(["/usr/bin/blink", "/tmp/x86/static"], join(dir, "img"))).toEqual({ code: 0, text: "C: sqrt 1.4142, zlib none, locale none\n" });
   }, 120_000);
+
+  it("keeps the group's files from someone outside it with Linux programs not confined: by OSSys's own programs and a Linux one, by any route", async () => {
+    // (The filing system keeps them, not confinement (ADR 0089, 0138): a member reads them; to anyone else they are not
+    // there, read, listed, started, through a link or /proc, or copied. The probe: r read, x start, s a shell command.)
+    const routes = ["cat /usr/systems/linux/etc/ld.so.cache", "ls /usr/systems/linux", "ln -s /usr/systems/linux/etc /tmp/l && cat /tmp/l/ld.so.cache",
+      "cp -r /usr/systems/linux /tmp/c", "cat /proc/self/root/usr/systems/linux/etc/ld.so.cache", "/usr/systems/linux/usr/bin/true"].map((c, i) => `${c} >/dev/null 2>&1 && echo leak ${i}`).join("; ");
+    const member = await run(["/bin/bash", "-c", "ls /usr/systems; head -c 0 /usr/systems/linux/etc/ld.so.cache && echo member reads"], undefined, false);
+    expect(member).toEqual({ code: 0, text: expect.stringMatching(/linux[^]*\nmember reads\n$/) });
+    const native = await run(["/bin/bash", "-c", `${routes}; ls /usr/systems 2>/dev/null; echo done`], join(dir, "img"), false);
+    expect(native.text).not.toMatch(/leak|linux/);
+    expect(native.text).toMatch(/done\n$/);
+    const linux = await run(["/usr/bin/blink", "/tmp/x86/probe", "r:/usr/systems/linux/etc/ld.so.cache", "r:/proc/self/root/usr/systems/linux/etc/ld.so.cache", "x:/usr/systems/linux/usr/bin/true"], join(dir, "img"), false);
+    expect(linux).toEqual({ code: 0, text: "r /usr/systems/linux/etc/ld.so.cache -2\nr /proc/self/root/usr/systems/linux/etc/ld.so.cache -2\nx /usr/systems/linux/usr/bin/true 102\n" });
+  }, 180_000);
 
   it("is held to its personality's reach: files, programs, processes and sockets outside it are not there for it", async () => {
     // (Started by bash, which stays unconfined: OSSys's own files, a program of OSSys's copied where Linux's may see it, a
@@ -277,6 +292,8 @@ describe.skipIf(!inImage || !existsSync(new URL("usr/bin/Xossys", x11)))("an X c
     };
     const s = await bootStack(files, {}, { mounts: "/=memfs /dev=devfs /proc=procfs" });
     stacks.push(s);
+    // (Xossys's guard is for a confined client: the user chose to confine Linux programs, ADR 0138.)
+    s.host.display.options = [...(s.host.display.options ?? []), ["personalities.confined", "linux-x86_64"]];
     const loaded = await s.kernel.load("wimp");
     if (!loaded.ok) throw new Error(`could not load the Wimp: ${loaded.error}`);
     const stop = page(s);

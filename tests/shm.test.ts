@@ -20,7 +20,7 @@ const inImage = existsSync(access) && readFileSync(access, "utf8").includes('"li
 /** One stack, OSSys's bash running `script` in the test's directory (at /tmp/x86) with the root's programs on PATH. */
 const inRoot = (dir: string, script: string): Promise<{ code: number; text: string }> =>
   new Promise((done) => {
-    execFile("node", [main, "run", "--no-cache", "--mount", `${dir}:/tmp/x86`, "/bin/bash", "-c", `export PATH=/bin:/usr/bin:/usr/systems/linux/usr/bin; cd /tmp/x86 && ${script}`],
+    execFile("node", [main, "run", "--no-cache", "--option", "personalities.confined=linux-x86_64", "--mount", `${dir}:/tmp/x86`, "/bin/bash", "-c", `export PATH=/bin:/usr/bin:/usr/systems/linux/usr/bin; cd /tmp/x86 && ${script}`],
       { timeout: 600_000 }, (e, stdout, stderr) => done({ code: e ? (typeof e.code === "number" ? e.code : -1) : 0, text: stdout + stderr }));
   });
 
