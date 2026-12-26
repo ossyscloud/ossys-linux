@@ -9,7 +9,7 @@
 // (pnpm ports linux-root, then pnpm image). Then the programs the root carries, run from the image: man, htop in a
 // pseudo-terminal, gcc compiling and linking a C program; and an Xlib and Xft client built by the root's own gcc,
 // run in a whole stack with the Wimp against Xossys (xstart), its window's pixels read back as the page would show them.
-import { execFile, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -98,9 +98,10 @@ int main(int argc, char **argv) {
 
 describe.skipIf(!inImage || !have("gcc") || !have("g++"))("x86-64 programs linked with glibc, on the whole stack", () => {
   let dir = "";
-  const run = (args: string[], img?: string): Promise<{ code: number; text: string }> =>
+  // (`confine`: as the user who chose to confine Linux programs, Configure ▸ System (ADR 0138); they are not, by default.)
+  const run = (args: string[], img?: string, confine = true): Promise<{ code: number; text: string }> =>
     new Promise((done) => {
-      execFile("node", [main, "run", "--no-cache", ...(img ? ["--image", img] : []), "--mount", `${dir}:/tmp/x86`, ...args], { timeout: 120_000 }, (e, stdout, stderr) =>
+      execFile("node", [main, "run", "--no-cache", ...(img ? ["--image", img] : []), ...(confine ? ["--option", "personalities.confined=linux-x86_64"] : []), "--mount", `${dir}:/tmp/x86`, ...args], { timeout: 120_000 }, (e, stdout, stderr) =>
         done({ code: e ? (typeof e.code === "number" ? e.code : -1) : 0, text: stdout + stderr }));
     });
 
@@ -131,6 +132,20 @@ describe.skipIf(!inImage || !have("gcc") || !have("g++"))("x86-64 programs linke
     // (Blink itself runs for anyone, held to the personality's reach (program-for-all). Its setlocale finds no C.UTF-8 without the root: glibc reads locales from files.)
     expect(await run(["/usr/bin/blink", "/tmp/x86/static"], join(dir, "img"))).toEqual({ code: 0, text: "C: sqrt 1.4142, zlib none, locale none\n" });
   }, 120_000);
+
+  it("keeps the group's files from someone outside it with Linux programs not confined: by OSSys's own programs and a Linux one, by any route", async () => {
+    // (The filing system keeps them, not confinement (ADR 0089, 0138): a member reads them; to anyone else they are not
+    // there, read, listed, started, through a link or /proc, or copied. The probe: r read, x start, s a shell command.)
+    const routes = ["cat /usr/systems/linux/etc/ld.so.cache", "ls /usr/systems/linux", "ln -s /usr/systems/linux/etc /tmp/l && cat /tmp/l/ld.so.cache",
+      "cp -r /usr/systems/linux /tmp/c", "cat /proc/self/root/usr/systems/linux/etc/ld.so.cache", "/usr/systems/linux/usr/bin/true"].map((c, i) => `${c} >/dev/null 2>&1 && echo leak ${i}`).join("; ");
+    const member = await run(["/bin/bash", "-c", "ls /usr/systems; head -c 0 /usr/systems/linux/etc/ld.so.cache && echo member reads"], undefined, false);
+    expect(member).toEqual({ code: 0, text: expect.stringMatching(/linux[^]*\nmember reads\n$/) });
+    const native = await run(["/bin/bash", "-c", `${routes}; ls /usr/systems 2>/dev/null; echo done`], join(dir, "img"), false);
+    expect(native.text).not.toMatch(/leak|linux/);
+    expect(native.text).toMatch(/done\n$/);
+    const linux = await run(["/usr/bin/blink", "/tmp/x86/probe", "r:/usr/systems/linux/etc/ld.so.cache", "r:/proc/self/root/usr/systems/linux/etc/ld.so.cache", "x:/usr/systems/linux/usr/bin/true"], join(dir, "img"), false);
+    expect(linux).toEqual({ code: 0, text: "r /usr/systems/linux/etc/ld.so.cache -2\nr /proc/self/root/usr/systems/linux/etc/ld.so.cache -2\nx /usr/systems/linux/usr/bin/true 102\n" });
+  }, 180_000);
 
   it("is held to its personality's reach: files, programs, processes and sockets outside it are not there for it", async () => {
     // (Started by bash, which stays unconfined: OSSys's own files, a program of OSSys's copied where Linux's may see it, a
@@ -254,6 +269,7 @@ describe.skipIf(!inImage || !existsSync(new URL("usr/bin/Xossys", x11)))("an X c
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), "linux-x-"));
     writeFileSync(join(dir, "xclient.c"), XCLIENT);
+    writeFileSync(join(dir, "xshm.c"), readFileSync(new URL("xshm.c", import.meta.url), "utf8"));
     const r = await inRoot(dir, "gcc -O1 -o xclient xclient.c -l:libX11.so.6 -l:libXft.so.2 -l:libfontconfig.so.1");
     if (r.code !== 0) throw new Error(r.text);
     console.log(`  gcc -O1 xclient.c, linked with Xlib and Xft: ${(r.ms / 1000).toFixed(1)} s`);
@@ -277,6 +293,8 @@ describe.skipIf(!inImage || !existsSync(new URL("usr/bin/Xossys", x11)))("an X c
     };
     const s = await bootStack(files, {}, { mounts: "/=memfs /dev=devfs /proc=procfs" });
     stacks.push(s);
+    // (Xossys's guard is for a confined client: the user chose to confine Linux programs, ADR 0138.)
+    s.host.display.options = [...(s.host.display.options ?? []), ["personalities.confined", "linux-x86_64"]];
     const loaded = await s.kernel.load("wimp");
     if (!loaded.ok) throw new Error(`could not load the Wimp: ${loaded.error}`);
     const stop = page(s);
@@ -306,6 +324,57 @@ describe.skipIf(!inImage || !existsSync(new URL("usr/bin/Xossys", x11)))("an X c
       s.host.user({ type: "input", id: open!.id, kind: "focus-in", x: 0, y: 0, button: 0, buttons: 0, clicks: 0, location: 0, mods: 0, repeat: false, dx: 0, dy: 0, time: 0, text: "", code: "", key: "" });
       await wait(() => s.host.output().includes("its own window: "), "the client did not grab in its own window", s, 30_000);
       expect(s.host.output()).toContain("its own window: keyboard grab taken, pointer grab taken\n");
+      // The desktop's clipboard, a right the personality declares ("clipboard": true): what it copies is the desktop's,
+      // and what the desktop copies it pastes.
+      await wait(() => s.host.output().includes("clipboard taken\n"), "the client did not take CLIPBOARD", s, 30_000);
+      await wait(() => s.host.displayed.some((c) => c.type === "clipboard" && (c as { text?: string }).text === "copied in Linux"), "the client's text is not on the desktop's clipboard", s, 30_000);
+      s.host.user({ type: "clipboard", text: "copied on the desktop" });
+      await wait(() => s.host.output().includes("clipboard read: "), "the client did not read the clipboard", s, 30_000);
+      expect(s.host.output()).toContain("clipboard read: copied on the desktop\n");
     } finally { stop(); }
   }, 240_000);
+
+  // MIT-SHM (ADR 0137): xshm.c, a Linux program (not confined, as by default), against Xossys started by xstart. The
+  // X service's manifest grants the server what makes the kernel record its program; here there is no Services module.
+  it("draws by MIT-SHM from a System V segment and reads back by it; refuses shared pixmaps; gives up on a client that keeps the lock and carries on", async () => {
+    const r = await inRoot(dir, "gcc -O1 -o xshm xshm.c -l:libX11.so.6 -l:libXext.so.6");
+    if (r.code !== 0) throw new Error(r.text);
+    // (The holder of the lock that never gives it up: a program of OSSys's own.)
+    execFileSync(new URL("toolchains/musl/ossys-cc", root).pathname, ["-O2", "-I", new URL("packages/c/include", root).pathname, "-o", join(dir, "xshmhold"),
+      new URL("xshmhold.c", import.meta.url).pathname]);
+    const lib = (n: string) => new URL(`usr/lib/x86_64-linux-gnu/${n}`, `file://${staged}`);
+    const files: Record<string, URL> = {
+      ...systemFiles(), ...filesOf(new URL("usr/", x11), "usr"),
+      "usr/bin/blink": new URL("usr/bin/blink", out), "usr/lib/personalities/linux-x86_64.json": new URL("usr/lib/personalities/linux-x86_64.json", out),
+      "usr/systems/linux/lib64/ld-linux-x86-64.so.2": new URL("lib64/ld-linux-x86-64.so.2", `file://${staged}`),
+      "usr/systems/linux/etc/ld.so.cache": new URL("etc/ld.so.cache", `file://${staged}`),
+      ...Object.fromEntries([...XLIBS, "libXext.so.6"].map((n) => [`usr/systems/linux/usr/lib/x86_64-linux-gnu/${n}`, lib(n)])),
+      "tmp/xshm": new URL(`file://${dir}/xshm`), "tmp/xshmhold": new URL(`file://${dir}/xshmhold`),
+    };
+    const s = await bootStack(files, {}, { mounts: "/=memfs /dev=devfs /proc=procfs" });
+    stacks.push(s);
+    s.kernel.grant("/usr/bin/Xossys", "ossys:sync/regions");
+    const loaded = await s.kernel.load("wimp");
+    if (!loaded.ok) throw new Error(`could not load the Wimp: ${loaded.error}`);
+    const stop = page(s);
+    try {
+s.host.type("/usr/bin/xstart /usr/bin/blink /tmp/xshm\r");
+      await wait(() => s.host.output().includes("shown\n") || s.host.output().includes("no MIT-SHM"), "the client did not finish", s, 180_000);
+      const said = s.host.output();
+      for (const line of ["MIT-SHM 1.1, shared pixmaps no", "put, completion for segment a", `got back: ${256 * 192} of ${256 * 192} pixels`, "part: ok",
+        "shared pixmap: BadImplementation", "a holder that keeps the lock (held): BadShmSeg after half a second, again BadShmSeg at once", "once it is gone: served",
+        "a holder stopped by SIGSTOP: served"]) expect(said, said).toContain(`${line}\n`);
+      const open = s.host.displayed.findLast((c) => c.type === "window-open" && (c as { title?: string }).title === "linux-xshm") as { id: number } | undefined;
+      expect(open, "a desktop window for the X window").toBeDefined();
+      let pixel: (x: number, y: number) => number = () => -1;
+      await wait(() => {
+        const at = s.host.displayed.findLast((c) => c.type === "surface-attach" && (c as { id?: number }).id === open!.id) as { buffer?: SharedArrayBuffer | null } | undefined;
+        const surface = at?.buffer ? surfaceOf(at.buffer) : null;
+        if (!surface) return false;
+        pixel = (x, y) => { const i = (y * surface.width + x) * 4, p = surface.pixels; return (p[i]! << 16) | (p[i + 1]! << 8) | p[i + 2]!; };
+        return pixel(10, 10) === 0xff0000;
+      }, "the image is not shown", s, 30_000);
+      expect([pixel(10, 10), pixel(200, 10), pixel(10, 150)]).toEqual([0xff0000, 0x0000ff, 0x00ff00]);
+    } finally { stop(); }
+  }, 360_000);
 });

@@ -5,7 +5,9 @@
    (AlreadyGrabbed), a key and a button grabbed (BadAccess), the focus moved (left as it was), key events selected
    (left out), the root's image read (BadAccess), and the keys' state (all up); prints those. Then, once the desktop
    gives its window the keyboard, grabs the keyboard and the pointer on its own window as a menu does; prints whether
-   they were taken, and waits. */
+   they were taken. Then the desktop's clipboard, which the personality declares: takes CLIPBOARD with a text and
+   gives it to whoever asks (the server, which puts it on the desktop's clipboard); once it loses CLIPBOARD (the
+   desktop's clipboard set by someone else), asks for it and prints what came; and waits. */
 #include <stdio.h>
 #include <unistd.h>
 typedef struct _XDisplay Display;
@@ -62,6 +64,18 @@ typedef struct {
   void *screen;
 } XWindowAttributes;
 int XGetWindowAttributes(Display *, Window, XWindowAttributes *);
+typedef unsigned long Atom;
+Atom XInternAtom(Display *, const char *, int);
+int XSetSelectionOwner(Display *, Atom, Window, unsigned long);
+Window XGetSelectionOwner(Display *, Atom);
+int XConvertSelection(Display *, Atom, Atom, Atom, Window, unsigned long);
+int XChangeProperty(Display *, Window, Atom, Atom, int, int, const unsigned char *, int);
+int XGetWindowProperty(Display *, Window, Atom, long, long, int, Atom, Atom *, int *, unsigned long *, unsigned long *, unsigned char **);
+int XFree(void *);
+int XFlush(Display *);
+/* (XSelectionRequestEvent and XSelectionEvent, as Xlib lays them out.) */
+typedef struct { int type; unsigned long serial; int send_event; Display *display; Window owner, requestor; Atom selection, target, property; unsigned long time; } SelectionRequest;
+typedef struct { int type; unsigned long serial; int send_event; Display *display; Window requestor; Atom selection, target, property; unsigned long time; } SelectionNotify;
 static int refused, errors[128];
 static int on_error(Display *d, XErrorEvent *e) {
   (void)d;
@@ -131,6 +145,39 @@ int main(void) {
   int mine_k = XGrabKeyboard(d, w, 0, 1, 1, 0), mine_p = XGrabPointer(d, w, 0, 4, 1, 1, 0, 0, 0);
   XSync(d, 0);
   printf("its own window: keyboard grab %s, pointer grab %s\n", mine_k == 0 ? "taken" : "refused", mine_p == 0 ? "taken" : "refused");
+  fflush(stdout);
+  /* The desktop's clipboard, through X's CLIPBOARD. */
+  Atom clip = XInternAtom(d, "CLIPBOARD", 0), utf8 = XInternAtom(d, "UTF8_STRING", 0), paste = XInternAtom(d, "XCLIENT_PASTE", 0);
+  const char *copied = "copied in Linux";
+  XSetSelectionOwner(d, clip, w, 0);
+  printf("clipboard %s\n", XGetSelectionOwner(d, clip) == w ? "taken" : "refused");
+  fflush(stdout);
+  for (;;) {
+    XNextEvent(d, &e);
+    if (e.type == 29) break; /* SelectionClear: someone else set the desktop's clipboard */
+    if (e.type != 30) continue; /* SelectionRequest */
+    SelectionRequest *r = (SelectionRequest *)&e;
+    XEvent reply = { 0 };
+    SelectionNotify *n = (SelectionNotify *)&reply;
+    n->type = 31;
+    n->requestor = r->requestor, n->selection = r->selection, n->target = r->target, n->time = r->time;
+    n->property = 0;
+    if (r->target == utf8 || r->target == 31 /* XA_STRING */) {
+      XChangeProperty(d, r->requestor, r->property, r->target, 8, 0, (const unsigned char *)copied, 15);
+      n->property = r->property;
+    }
+    XSendEvent(d, r->requestor, 0, 0, &reply);
+    XFlush(d);
+  }
+  XConvertSelection(d, clip, utf8, paste, w, 0);
+  do XNextEvent(d, &e); while (e.type != 31);
+  Atom type;
+  int format;
+  unsigned long items, after;
+  unsigned char *got = NULL;
+  if (((SelectionNotify *)&e)->property && XGetWindowProperty(d, w, paste, 0, 1024, 1, 0, &type, &format, &items, &after, &got) == 0 && got)
+    printf("clipboard read: %.*s\n", (int)items, got);
+  else puts("clipboard read: nothing");
   fflush(stdout);
   for (;;) pause();
 }

@@ -115,7 +115,16 @@ base's (`toolchains/ports/blink/patches/system-files.patch`).
 
 ## What a Linux program may reach
 
-Blink and every Linux program under it are confined (since 22 Dec 2026): held
+Since 26 Dec 2026 (the base's ADR 0138) Linux programs reach what OSSys's own
+programs do, the whole filing system as you see it, the network and the
+clipboard, and Xossys treats their X clients as native ones, unless you choose
+to confine them: Configure ▸ System, "Linux x86-64 programs: confine its
+programs" (the stored option `personalities.confined`). The rest of this
+section is what confinement does then. Whose Linux's system files are is
+another matter, kept by the filing system whether or not they are confined:
+`/usr/systems/linux` is not there at all for anyone outside the group `linux`.
+
+Confined, Blink and every Linux program under it are held
 by OSSys's kernel and FileSwitch to what the personality's manifest
 (`/usr/lib/personalities/linux-x86_64.json`, the base's) names, whatever the
 program, or Blink, does. They see `/home` and `/tmp` (read and write; but
@@ -135,7 +144,11 @@ loopback services, and see and signal only their own tree (each start of a
 Linux program is one): in `/proc` only its processes, in `/dev/pts` only the
 terminals it made or its session took. Xossys knows their connections as
 confined and refuses them XTEST and synthetic key, button and motion events to
-windows not their own; they can still read other clients' windows. A static program still runs for anyone,
+windows not their own; they can still read other clients' windows. They read
+and set the desktop's clipboard, as any OSSys program does, through X's
+CLIPBOARD and PRIMARY: a right the personality's manifest declares
+(`"clipboard": true` in its reach), which Xossys honours for a confined
+client only where the manifest declares it. A static program still runs for anyone,
 held to the same reach. The confinement runs Linux programs apart from the
 rest of the system; it does not keep them from your files: all of `/home` but
 `!Boot` is theirs to read and write, as the owner decided on 24 Dec 2026.
@@ -174,9 +187,11 @@ To run installed programs by name, add to `~/.bashrc`:
   image's apt takes no archive or key from the environment: only the recipe's
   test build (`apt-test`, never in the image) reads `OSSYS_APT_ARCHIVE` and
   `OSSYS_APT_KEY`.
-- **Confined.** apt is marked as the personality `linux-x86_64`'s program, as
-  blink is, so the kernel holds it, and whatever it starts, to a Linux
-  program's reach: it can do nothing a Linux program could not. Its state and
+- **Confined where Linux programs are.** apt is marked as the personality
+  `linux-x86_64`'s program, as blink is, so where you have chosen to confine
+  Linux programs the kernel holds it, and whatever it starts, to a Linux
+  program's reach: it can do nothing a Linux program could not. (Unconfined,
+  it reaches what your other programs do, and the checks below still hold.) Its state and
   its downloads are inside that reach, so it does not trust them. Before an
   install, the kept `InRelease` is verified again, and the kept `Packages`
   against it. Each chosen package's line in the compact index must be the line
@@ -260,7 +275,8 @@ held to the reach (no file, program, process or socket outside it); the root's
 programs (`man ls`, htop in a pseudo-terminal, gcc compiling and running a C
 program); and an Xlib and Xft client (`tests/xclient.c`) built by the root's
 gcc and run against Xossys in a stack with the Wimp, its window's pixels read
-back. From a base
+back, then its text copied to the desktop's clipboard and the desktop's text
+pasted back. From a base
 checkout, after `pnpm ports linux-root` and `pnpm image`:
 
     pnpm components check ossys-linux
