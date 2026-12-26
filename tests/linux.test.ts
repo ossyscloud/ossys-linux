@@ -306,6 +306,13 @@ describe.skipIf(!inImage || !existsSync(new URL("usr/bin/Xossys", x11)))("an X c
       s.host.user({ type: "input", id: open!.id, kind: "focus-in", x: 0, y: 0, button: 0, buttons: 0, clicks: 0, location: 0, mods: 0, repeat: false, dx: 0, dy: 0, time: 0, text: "", code: "", key: "" });
       await wait(() => s.host.output().includes("its own window: "), "the client did not grab in its own window", s, 30_000);
       expect(s.host.output()).toContain("its own window: keyboard grab taken, pointer grab taken\n");
+      // The desktop's clipboard, a right the personality declares ("clipboard": true): what it copies is the desktop's,
+      // and what the desktop copies it pastes.
+      await wait(() => s.host.output().includes("clipboard taken\n"), "the client did not take CLIPBOARD", s, 30_000);
+      await wait(() => s.host.displayed.some((c) => c.type === "clipboard" && (c as { text?: string }).text === "copied in Linux"), "the client's text is not on the desktop's clipboard", s, 30_000);
+      s.host.user({ type: "clipboard", text: "copied on the desktop" });
+      await wait(() => s.host.output().includes("clipboard read: "), "the client did not read the clipboard", s, 30_000);
+      expect(s.host.output()).toContain("clipboard read: copied on the desktop\n");
     } finally { stop(); }
   }, 240_000);
 });

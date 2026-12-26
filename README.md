@@ -135,7 +135,11 @@ loopback services, and see and signal only their own tree (each start of a
 Linux program is one): in `/proc` only its processes, in `/dev/pts` only the
 terminals it made or its session took. Xossys knows their connections as
 confined and refuses them XTEST and synthetic key, button and motion events to
-windows not their own; they can still read other clients' windows. A static program still runs for anyone,
+windows not their own; they can still read other clients' windows. They read
+and set the desktop's clipboard, as any OSSys program does, through X's
+CLIPBOARD and PRIMARY: a right the personality's manifest declares
+(`"clipboard": true` in its reach), which Xossys honours for a confined
+client only where the manifest declares it. A static program still runs for anyone,
 held to the same reach. The confinement runs Linux programs apart from the
 rest of the system; it does not keep them from your files: all of `/home` but
 `!Boot` is theirs to read and write, as the owner decided on 24 Dec 2026.
@@ -260,7 +264,8 @@ held to the reach (no file, program, process or socket outside it); the root's
 programs (`man ls`, htop in a pseudo-terminal, gcc compiling and running a C
 program); and an Xlib and Xft client (`tests/xclient.c`) built by the root's
 gcc and run against Xossys in a stack with the Wimp, its window's pixels read
-back. From a base
+back, then its text copied to the desktop's clipboard and the desktop's text
+pasted back. From a base
 checkout, after `pnpm ports linux-root` and `pnpm image`:
 
     pnpm components check ossys-linux
