@@ -7,7 +7,7 @@
 // static program runs as before; and a Linux program held to the personality's reach (files, programs, processes and
 // sockets outside it not there for it). Skipped without gcc and g++, blink, the staged root, or an image built with it
 // (pnpm ports linux-root, then pnpm image). Then the programs the root carries, run from the image: man, htop in a
-// pseudo-terminal, gcc compiling and linking a C program; and an Xlib and Xft client built by the root's own gcc,
+// pseudo-terminal, gcc compiling and linking a C program, strace of a Linux program and of a child it forks; and an Xlib and Xft client built by the root's own gcc,
 // run in a whole stack with the Wimp against Xossys (xstart), its window's pixels read back as the page would show them.
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -280,6 +280,19 @@ int main(int argc, char **argv) {
 }
 `;
 
+// What strace is given: a program that writes, and a child it forks that writes and ends with 3.
+const TRACED = `#include <sys/wait.h>
+#include <unistd.h>
+int main(void) {
+  int st;
+  if (write(1, "hello\\n", 6) != 6) return 1;
+  pid_t pid = fork();
+  if (!pid) _exit(write(1, "child\\n", 6) == 6 ? 3 : 1);
+  waitpid(pid, &st, 0);
+  return WEXITSTATUS(st) != 3;
+}
+`;
+
 describe.skipIf(!inImage)("the programs in the root", () => {
   let dir = "";
   beforeAll(() => {
@@ -288,6 +301,7 @@ describe.skipIf(!inImage)("the programs in the root", () => {
     writeFileSync(join(dir, "drive.py"), DRIVE);
     writeFileSync(join(dir, "xaw.c"), XAW);
     writeFileSync(join(dir, "stop.c"), STOP);
+    writeFileSync(join(dir, "traced.c"), TRACED);
   });
   afterAll(() => { if (dir) rmSync(dir, { recursive: true, force: true }); });
 
@@ -303,6 +317,18 @@ describe.skipIf(!inImage)("the programs in the root", () => {
     const r = await inRoot(dir, "gcc -O1 -o stop stop.c && ./stop && KEY=$'\\x1a' /bin/python drive.py ready /bin/bash -c 'set -m; ./stop tty; exit $?'");
     expect(r).toMatchObject({ code: 0, text: ["a child: stopped by SIGTSTP, continued", "a program it starts: stopped by SIGTSTP, continued",
       "blocked: not stopped, unblocked: stopped by SIGTSTP, continued", "drew ended 0", ""].join("\n") });
+  }, 300_000);
+
+  // (ptrace is Blink's own, between two Blink processes: the traced program stops itself and answers for itself, ADR 0140.)
+  it("strace shows a Linux program's system calls with their strings, and with -f those of a child it forks; it attaches to nothing", async () => {
+    const r = await inRoot(dir, "gcc -O1 -o traced traced.c && strace -f -e trace=write -o trace.txt ./traced > /dev/null; echo $?; cat trace.txt; strace -p $$ 2>&1");
+    const parent = /^(\d+) +write\(1, "hello\\n", 6\) += 6$/m.exec(r.text)?.[1];
+    const child = /^(\d+) +write\(1, "child\\n", 6\) += 6$/m.exec(r.text)?.[1];
+    expect(r.text.split("\n")[0]).toBe("0");
+    expect(parent && child && parent !== child, r.text).toBe(true);
+    expect(r.text).toMatch(new RegExp(`^${child} +\\+\\+\\+ exited with 3 \\+\\+\\+$`, "m"));
+    expect(r.text).toMatch(new RegExp(`^${parent} +\\+\\+\\+ exited with 0 \\+\\+\\+$`, "m"));
+    expect(r.text).toMatch(/^\S*strace: attach: ptrace\(PTRACE_ATTACH, \d+\): Function not implemented$/m);
   }, 300_000);
 
   it("finds Linux's programs by name for a member of the group linux, after OSSys's own (cc is OSSys's compiler)", async () => {

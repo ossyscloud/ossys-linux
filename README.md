@@ -21,8 +21,8 @@ group `linux`. It builds on the base.
 
 Debian's own binaries, unchanged, as Debian lays them out (merged `/usr`:
 `lib` and `lib64` are links to `usr/lib` and `usr/lib64`, and the loader is
-`/lib64/ld-linux-x86-64.so.2`), some 133 MiB in all (67 as served, each file
-fetched only when read):
+`/lib64/ld-linux-x86-64.so.2`), some 139 MiB in all (served compressed, at about
+half that, each file fetched only when read):
 
 - glibc's loader and libraries (`libc`, `libm`, `libmvec`, `libresolv`, the
   stubs `libpthread`, `libdl`, `librt`, `libutil`, `libanl`, and
@@ -49,6 +49,8 @@ fetched only when read):
   headers, so that a C program can be compiled, linked and run (`cc` is
   `gcc`). Left out of them: link-time optimisation (`lto1`, `lto-dump`), the
   sanitizers' run-time, gprofng, and groff's X previewer;
+- strace 6.13 (with `libunwind`), which traces Linux programs: "strace"
+  below;
 - X's development headers (Xlib, xcb, Xext, ICE, SM, Xt, Xmu, Xpm, Xaw) with
   the links the linker finds each library by, and the X Toolkit's libraries,
   so that an X program builds with the root's gcc
@@ -82,10 +84,8 @@ fetched only when read):
 Left out: programs other than those above (no shell, no coreutils: OSSys has
 its own), documentation but the copyright files and manual pages, the
 character-set converters (`gconv`), the locales but C.UTF-8, the shared
-objects only glibc's tools and debuggers load, GTK and OpenGL. strace and gdb
-are not here: both stand on `ptrace`, which Blink does not have (strace stops
-at `PTRACE_TRACEME: Function not implemented`); `blink -s -e prog` logs a
-program's system calls to standard error instead.
+objects only glibc's tools and debuggers load, GTK and OpenGL. gdb is not
+here.
 
 The programs are in `/usr/systems/linux/usr/bin`. For a member of the group
 `linux` it is on `PATH` already, after every directory of OSSys's own, so
@@ -153,6 +153,34 @@ held to the same reach. The confinement runs Linux programs apart from the
 rest of the system; it does not keep them from your files: all of `/home` but
 `!Boot` is theirs to read and write, as the owner decided on 24 Dec 2026.
 `docs/emulation.md` in the documentation and ADR 0098.
+
+## strace: a Linux program's system calls
+
+    strace ./prog                   # every system call, with its arguments and result
+    strace -f -e trace=write,openat -o trace.txt ./prog
+    strace -c ./prog                # a count of each call at the end
+
+Blink has `ptrace` of its own for this (the base's `toolchains/ports/blink`,
+`src/ptrace.c`; ADR 0140): OSSys has none, but a Linux program's registers
+and memory are its Blink's data, so the traced program stops itself where
+Linux would stop it and answers its tracer through a table the two share.
+What works is what strace asks: a program strace starts, its system calls
+with their strings and structures, signals, exec, exit, and with `-f` the
+children it forks and theirs; `-e`, `-c`, `-o`, `-p` aside.
+
+Its limits:
+
+- Only Linux programs can be traced. When a traced program starts one of
+  OSSys's own programs, the trace of that child ends: its exec is shown, and
+  then nothing but its end. So `strace ls` shows one line, because OSSys's
+  `ls` is first on `PATH`, and a traced shell script shows little, `sh` being
+  OSSys's. Trace the Linux program itself, by its path. (Such a child, when
+  it is not strace's own child, is reported as exited with 0 whatever its
+  status was; its parent's `wait4` shows the true one.)
+- No attaching: `strace -p <pid>` says `attach: ptrace(PTRACE_ATTACH, <pid>):
+  Function not implemented`. A program is traced from its start.
+- Only a process's first thread is traced; other threads run untraced.
+- gdb is not here.
 
 ## apt: Debian's packages in your home
 
@@ -273,7 +301,8 @@ program, and a C++ one with iostream, an exception and threads) and as someone
 outside it (the plain line; a static program runs as before); a Linux program
 held to the reach (no file, program, process or socket outside it); the root's
 programs (`man ls`, htop in a pseudo-terminal, gcc compiling and running a C
-program); a Linux program's child stopped by SIGTSTP, sent by `kill` and by
+program); strace of a program built there (a `write` with its string, a forked
+child's with `-f`, both ends, and `strace -p` refused); a Linux program's child stopped by SIGTSTP, sent by `kill` and by
 Ctrl-Z in a terminal, and one that blocks it stopped when it unblocks it; an
 Xlib and Xft client (`tests/xclient.c`) built by the root's gcc and run
 against Xossys in a stack with the Wimp, its window's pixels read back, then

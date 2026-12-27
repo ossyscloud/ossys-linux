@@ -17,8 +17,8 @@
 # Links are made relative, so that each stays inside the root (an absolute one would lead into OSSys's own tree),
 # but for the certificates', which are meant to.
 #
-# Beside the libraries, a few programs are kept whole (the packages in $programs below: man-db with groff, htop, and
-# gcc with binutils and glibc's headers), because a user in a browser without the network relay cannot apt install
+# Beside the libraries, a few programs are kept whole (the packages in $programs below: man-db with groff, htop,
+# gcc with binutils and glibc's headers, and strace, which traces Linux programs by Blink's ptrace), because a user in a browser without the network relay cannot apt install
 # them; and the manual pages alone of the packages in $manuals (the GNU and other programs OSSys has natively, and
 # the Linux manual pages of the system calls and the C library), so that `man ls` has a page; and X's headers
 # (the packages in $headers), so that an X program can be built there. Of a program's package
@@ -65,7 +65,7 @@ unwanted='^(libBrokenLocale|libc_malloc_debug|libmemusage|libpcprofile|libthread
 # first, and its locale.dir names only its own; of the package only the copyright file is kept, as of a library.)
 programs=" man-db groff-base groff bsdextrautils htop gcc gcc-14 gcc-14-x86-64-linux-gnu gcc-x86-64-linux-gnu cpp cpp-14
   cpp-14-x86-64-linux-gnu cpp-x86-64-linux-gnu binutils binutils-x86-64-linux-gnu binutils-common libgcc-14-dev libc6-dev
-  libc-dev-bin linux-libc-dev libcrypt-dev rpcsvc-proto "
+  libc-dev-bin linux-libc-dev libcrypt-dev rpcsvc-proto strace "
 programs=" $(echo $programs) "
 # Packages of which only the headers are kept, and the links the linker finds a library by (libX11.so): X's
 # development files, so that an X program can be built with the root's gcc (gcc -lX11 -lXaw ...); not their static
@@ -110,7 +110,7 @@ drop() {
   echo "version, and its source package with the address of the exact source it was built from (the .dsc, beside the"
   echo "source archives it names). Each package's licence is in usr/share/doc/<package>/copyright. Only part of most"
   echo "packages is here, unchanged: of a library, its shared libraries; of libc-bin, the C.UTF-8 locale; of tzdata,"
-  echo "the zone files; of the programs (man-db, groff, htop, gcc, binutils, glibc's headers), everything but their"
+  echo "the zone files; of the programs (man-db, groff, htop, gcc, binutils, glibc's headers, strace), everything but their"
   echo "documentation, translations and the parts that cannot run here; of X's development packages, their headers and"
   echo "the links to their libraries; of the packages listed at the end, only their manual pages."
   echo
