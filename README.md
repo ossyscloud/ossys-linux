@@ -21,7 +21,7 @@ group `linux`. It builds on the base.
 
 Debian's own binaries, unchanged, as Debian lays them out (merged `/usr`:
 `lib` and `lib64` are links to `usr/lib` and `usr/lib64`, and the loader is
-`/lib64/ld-linux-x86-64.so.2`), some 139 MiB in all (served compressed, at about
+`/lib64/ld-linux-x86-64.so.2`), some 151 MiB in all (served compressed, at about
 half that, each file fetched only when read):
 
 - glibc's loader and libraries (`libc`, `libm`, `libmvec`, `libresolv`, the
@@ -51,6 +51,12 @@ half that, each file fetched only when read):
   sanitizers' run-time, gprofng, and groff's X previewer;
 - strace 6.13 (with `libunwind`), which traces Linux programs: "strace"
   below;
+- gdb 13.1, Debian 12's `gdb-minimal` (no Python), from the bookworm suite of
+  the same snapshot and run against this root's libraries, with `libipt2`,
+  `libdebuginfod1t64` and what that needs (`libdw`, `libelf`, `libjson-c`,
+  `libcurl-gnutls`, `libngtcp2`), glibc's UTF-16 and UTF-32 converters, and
+  `/etc/gdb/gdbinit`, written at build: "gdb" below. apt is not told of it
+  (its index is trixie's, where `gdb-minimal` is another version);
 - X's development headers (Xlib, xcb, Xext, ICE, SM, Xt, Xmu, Xpm, Xaw) with
   the links the linker finds each library by, and the X Toolkit's libraries,
   so that an X program builds with the root's gcc
@@ -84,8 +90,8 @@ half that, each file fetched only when read):
 Left out: programs other than those above (no shell, no coreutils: OSSys has
 its own), documentation but the copyright files and manual pages, the
 character-set converters (`gconv`), the locales but C.UTF-8, the shared
-objects only glibc's tools and debuggers load, GTK and OpenGL. gdb is not
-here.
+objects only glibc's tools and debuggers load (`libthread_db` among them: gdb
+debugs no threads here), GTK and OpenGL.
 
 The programs are in `/usr/systems/linux/usr/bin`. For a member of the group
 `linux` it is on `PATH` already, after every directory of OSSys's own, so
@@ -180,7 +186,56 @@ Its limits:
 - No attaching: `strace -p <pid>` says `attach: ptrace(PTRACE_ATTACH, <pid>):
   Function not implemented`. A program is traced from its start.
 - Only a process's first thread is traced; other threads run untraced.
-- gdb is not here.
+
+## gdb: a Linux program under a debugger
+
+    gcc -g -o prog prog.c
+    gdb ./prog
+    (gdb) break square
+    (gdb) run
+    Breakpoint 1, square (n=7) at prog.c:3
+    (gdb) print n
+    $1 = 7
+    (gdb) next
+    (gdb) finish
+    (gdb) continue
+
+gdb 13.1 (Debian 12's `gdb-minimal`: no Python, so no pretty-printers or
+Python scripts) stands on the same `ptrace` of Blink's (stage 2 of ADR 0140).
+It debugs a Linux program that it starts itself and that has one thread:
+breakpoints (`break`, `tbreak`, conditions), `run`, `next`, `step`, `stepi`,
+`finish`, `continue`, `bt`, `print` and `set var`, `info registers` (the
+general registers, x87 and SSE), `x`, calling one of the program's functions
+(`print square(3)`), `watch` (gdb steps the program and compares, which is
+slow), `catch syscall <number>`, signals (`handle`, and a signal passed on to
+the program), the place of a fault, Ctrl-C at a running program, `kill` and
+`detach`. A program that forks goes on being debugged; its child runs on its
+own.
+
+At each start gdb warns that it could not turn address randomisation off, that
+it could not open `/proc/<pid>/mem` (it reads and writes memory by `ptrace`),
+and that thread debugging is not available. Those are expected.
+
+Its limits:
+
+- Linux programs only, as strace: a program of OSSys's own cannot be debugged
+  by it, and gdb starts the program directly, not through a shell (the root's
+  `/etc/gdb/gdbinit` says `set startup-with-shell off`), so no shell expands
+  the arguments of `run`. `gdb -nx` skips that file, and then cannot start
+  the program.
+- No attaching: `gdb -p <pid>` says `ptrace: Function not implemented`.
+- One thread. A second thread runs untraced, and a breakpoint it meets ends
+  the program with SIGTRAP.
+- No hardware breakpoints or watchpoints. The gdbinit says
+  `set can-use-hw-watchpoints 0`, so `watch` works by stepping (about 4.5 ms
+  an instruction) and gdb refuses `rwatch` and `awatch`. Do not use `hbreak`,
+  and do not turn the setting back on: gdb then waits for ever at the next
+  `continue`.
+- SSE registers but not the upper halves of AVX's (`$ymm0`).
+- A program stopped at many breakpoints runs slowly between them: each
+  breakpoint put in or taken out makes Blink translate the program's code
+  again.
+- `catch syscall` takes a call's number, not its name.
 
 ## apt: Debian's packages in your home
 
@@ -302,7 +357,10 @@ outside it (the plain line; a static program runs as before); a Linux program
 held to the reach (no file, program, process or socket outside it); the root's
 programs (`man ls`, htop in a pseudo-terminal, gcc compiling and running a C
 program); strace of a program built there (a `write` with its string, a forked
-child's with `-f`, both ends, and `strace -p` refused); a Linux program's child stopped by SIGTSTP, sent by `kill` and by
+child's with `-f`, both ends, and `strace -p` refused); gdb in batch mode on a
+program built with `-g` (a breakpoint, an argument printed, `next`, `finish`, a
+call of the program's function, a variable changed and the exit status that
+follows, and `gdb -p` refused); a Linux program's child stopped by SIGTSTP, sent by `kill` and by
 Ctrl-Z in a terminal, and one that blocks it stopped when it unblocks it; an
 Xlib and Xft client (`tests/xclient.c`) built by the root's gcc and run
 against Xossys in a stack with the Wimp, its window's pixels read back, then

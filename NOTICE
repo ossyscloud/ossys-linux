@@ -38,9 +38,12 @@ Debian's packages
     SQLite (public domain), libselinux, libacl, libattr, libcap, nghttp2,
     nghttp3, libpsl, libssh2, brotli, Cyrus SASL and p11-kit; and, for the programs
     and the X libraries, the GNU General Public License version 3 or later
-    (GCC, binutils, groff, gdbm), version 2 or later (man-db, libpipeline,
-    htop), the GNU Lesser General Public License (MPFR, MPC, libseccomp), the
-    MIT licences of ISL and Jansson, libuchardet's MPL-1.1/GPL/LGPL choice, the
+    (GCC, binutils, groff, gdbm, and gdb, which is Debian 12's gdb-minimal
+    from the bookworm suite of the same snapshot), version 2 or later (man-db,
+    libpipeline, htop), the GNU Lesser General Public License (MPFR, MPC,
+    libseccomp, strace; elfutils' libdw, libelf and libdebuginfod, or the GPL
+    version 2 or later), the MIT licences of ISL, Jansson, libunwind, json-c
+    and ngtcp2, libipt's BSD 3-clause licence, libuchardet's MPL-1.1/GPL/LGPL choice, the
     Linux kernel's headers (GPL-2.0 with the syscall note), the MIT/X11
     licences of Xlib, libxcb, libXau, libXdmcp and the X extensions, Xft and
     fontconfig, FreeType's FTL (or GPL-2.0), libpng's licence, and the

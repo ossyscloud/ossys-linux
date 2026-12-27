@@ -7,7 +7,7 @@
 // static program runs as before; and a Linux program held to the personality's reach (files, programs, processes and
 // sockets outside it not there for it). Skipped without gcc and g++, blink, the staged root, or an image built with it
 // (pnpm ports linux-root, then pnpm image). Then the programs the root carries, run from the image: man, htop in a
-// pseudo-terminal, gcc compiling and linking a C program, strace of a Linux program and of a child it forks; and an Xlib and Xft client built by the root's own gcc,
+// pseudo-terminal, gcc compiling and linking a C program, strace of a Linux program and of a child it forks, gdb stepping through one; and an Xlib and Xft client built by the root's own gcc,
 // run in a whole stack with the Wimp against Xossys (xstart), its window's pixels read back as the page would show them.
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -293,6 +293,19 @@ int main(void) {
 }
 `;
 
+// What gdb is given: a function to stop in, step through and return from, and a variable to change.
+const DEBUGGED = `#include <stdio.h>
+int square(int n) {
+  int r = n * n;
+  return r;
+}
+int main(void) {
+  int a = square(7);
+  printf("square %d\\n", a);
+  return a != 49;
+}
+`;
+
 describe.skipIf(!inImage)("the programs in the root", () => {
   let dir = "";
   beforeAll(() => {
@@ -302,6 +315,7 @@ describe.skipIf(!inImage)("the programs in the root", () => {
     writeFileSync(join(dir, "xaw.c"), XAW);
     writeFileSync(join(dir, "stop.c"), STOP);
     writeFileSync(join(dir, "traced.c"), TRACED);
+    writeFileSync(join(dir, "debugged.c"), DEBUGGED);
   });
   afterAll(() => { if (dir) rmSync(dir, { recursive: true, force: true }); });
 
@@ -329,6 +343,16 @@ describe.skipIf(!inImage)("the programs in the root", () => {
     expect(r.text).toMatch(new RegExp(`^${child} +\\+\\+\\+ exited with 3 \\+\\+\\+$`, "m"));
     expect(r.text).toMatch(new RegExp(`^${parent} +\\+\\+\\+ exited with 0 \\+\\+\\+$`, "m"));
     expect(r.text).toMatch(/^\S*strace: attach: ptrace\(PTRACE_ATTACH, \d+\): Function not implemented$/m);
+  }, 300_000);
+
+  // (A breakpoint is an int3 the traced program writes into its own code; a step is one instruction of the interpreter.)
+  it("gdb stops a Linux program at a breakpoint, prints its variables, steps, returns from the function, calls one, changes a variable and runs on to the exit; it attaches to nothing", async () => {
+    const cmds = ["break square", "run", "print n", "next", "next", "print r", "finish", "delete", "print square(3)", "next", "set var a = 50", "info registers rip", "continue"];
+    const r = await inRoot(dir, `gcc -g -O0 -o debugged debugged.c && gdb -batch ${cmds.map((c) => `-ex '${c}'`).join(" ")} ./debugged 2>/dev/null; gdb -batch -p $$ 2>&1`);
+    const lines = r.text.replace(/0x[0-9a-f]+/g, "0x").replace(/process \d+/, "process").replace(/main\+\d+/, "main+").split("\n").filter((l) => l);
+    expect(lines).toEqual(["Breakpoint 1 at 0x: file debugged.c, line 3.", "Breakpoint 1, square (n=7) at debugged.c:3", "3\t  int r = n * n;", "$1 = 7", "4\t  return r;", "5\t}", "$2 = 49",
+      "0x in main () at debugged.c:7", "7\t  int a = square(7);", "Value returned is $3 = 49", "$4 = 9",
+      "8\t  printf(\"square %d\\n\", a);", "rip            0x          0x <main+>", "square 50", "[Inferior 1 (process) exited with code 01]", "ptrace: Function not implemented."]);
   }, 300_000);
 
   it("finds Linux's programs by name for a member of the group linux, after OSSys's own (cc is OSSys's compiler)", async () => {

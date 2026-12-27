@@ -18,13 +18,19 @@
 # but for the certificates', which are meant to.
 #
 # Beside the libraries, a few programs are kept whole (the packages in $programs below: man-db with groff, htop,
-# gcc with binutils and glibc's headers, and strace, which traces Linux programs by Blink's ptrace), because a user in a browser without the network relay cannot apt install
+# gcc with binutils and glibc's headers, and strace and gdb, which trace Linux programs by Blink's ptrace), because a user in a browser without the network relay cannot apt install
 # them; and the manual pages alone of the packages in $manuals (the GNU and other programs OSSys has natively, and
 # the Linux manual pages of the system calls and the C library), so that `man ls` has a page; and X's headers
 # (the packages in $headers), so that an X program can be built there. Of a program's package
 # everything is kept but its documentation (the copyright file stays), translations, Info manuals, and the parts
 # named in drop() below (link-time optimisation, the sanitizers' and gprofng's run-time, groff's X previewer), which
 # cannot run here or need what is not here. /bin, /sbin and /lib are merged into /usr, as apt does.
+#
+# gdb is Debian 12's gdb-minimal (13.1, without Python), from the bookworm suite of the same snapshot (its line in
+# packages.lock ends with the suite; tools/lock.ts says why), run against this root's libraries. apt is not told of
+# it: its index is trixie's, where gdb-minimal is another version. /etc/gdb/gdbinit is written here: gdb starts a
+# program itself, not through a shell (the shell it would find is OSSys's own, which is not a Linux program), and
+# uses no hardware watchpoints.
 source "${OSSYS_ROOT:?the base checkout: pnpm ports sets it}/toolchains/ports/lib.sh"
 here="$(port linux-root)"
 stage="$ports/systems/linux"
@@ -65,7 +71,7 @@ unwanted='^(libBrokenLocale|libc_malloc_debug|libmemusage|libpcprofile|libthread
 # first, and its locale.dir names only its own; of the package only the copyright file is kept, as of a library.)
 programs=" man-db groff-base groff bsdextrautils htop gcc gcc-14 gcc-14-x86-64-linux-gnu gcc-x86-64-linux-gnu cpp cpp-14
   cpp-14-x86-64-linux-gnu cpp-x86-64-linux-gnu binutils binutils-x86-64-linux-gnu binutils-common libgcc-14-dev libc6-dev
-  libc-dev-bin linux-libc-dev libcrypt-dev rpcsvc-proto strace "
+  libc-dev-bin linux-libc-dev libcrypt-dev rpcsvc-proto strace gdb-minimal "
 programs=" $(echo $programs) "
 # Packages of which only the headers are kept, and the links the linker finds a library by (libX11.so): X's
 # development files, so that an X program can be built with the root's gcc (gcc -lX11 -lXaw ...); not their static
@@ -110,7 +116,7 @@ drop() {
   echo "version, and its source package with the address of the exact source it was built from (the .dsc, beside the"
   echo "source archives it names). Each package's licence is in usr/share/doc/<package>/copyright. Only part of most"
   echo "packages is here, unchanged: of a library, its shared libraries; of libc-bin, the C.UTF-8 locale; of tzdata,"
-  echo "the zone files; of the programs (man-db, groff, htop, gcc, binutils, glibc's headers, strace), everything but their"
+  echo "the zone files; of the programs (man-db, groff, htop, gcc, binutils, glibc's headers, strace, gdb), everything but their"
   echo "documentation, translations and the parts that cannot run here; of X's development packages, their headers and"
   echo "the links to their libraries; of the packages listed at the end, only their manual pages."
   echo
@@ -124,8 +130,8 @@ drop() {
   echo "suite trixie"
 } > "$work/packages"
 
-manual_only=""
-while read -r name version deb sha source sversion dsc; do
+manual_only="" other_suite=""
+while read -r name version deb sha source sversion dsc suite; do
   case "$name" in ''|'#'*|snapshot) continue ;; esac
   file="$debs/$(basename "$deb")"
   [ -f "$file" ] || { curl -fsSL -o "$file.part" "$archive/$deb" && mv "$file.part" "$file"; } || { echo "linux-root: could not fetch $archive/$deb" >&2; exit 1; }
@@ -144,7 +150,8 @@ while read -r name version deb sha source sversion dsc; do
     manual_only+=" $name"
     continue
   fi
-  echo "$name $version" >> "$work/packages"
+  # (A package of another suite is not apt's to know: its index, the root's suite's, has it at another version.)
+  if [ -n "$suite" ]; then other_suite+=" $name ($suite)"; else echo "$name $version" >> "$work/packages"; fi
   if [[ "$programs" == *" $name "* ]]; then
     for top in bin sbin lib lib64; do
       [ -d "$d/$top" ] && [ ! -L "$d/$top" ] && { mkdir -p "$d/usr/$top"; cp -a "$d/$top/." "$d/usr/$top/"; rm -rf "${d:?}/$top"; }
@@ -170,6 +177,12 @@ while read -r name version deb sha source sversion dsc; do
     done
   fi
   [ -d "$d/usr/lib64" ] && cp -a "$d/usr/lib64" "$stage/usr/"
+  # (Of glibc's character-set converters, UTF-16 and UTF-32 alone, with the list that names them: gdb converts each
+  # symbol it looks up to UTF-32, and warns at every one without the converter.)
+  if [ "$name" = libc6 ]; then
+    mkdir -p "$stage/$lib/gconv"
+    cp -a "$d/$lib/gconv/gconv-modules" "$d/$lib/gconv/UTF-16.so" "$d/$lib/gconv/UTF-32.so" "$stage/$lib/gconv/"
+  fi
   [ "$name" = libc-bin ] && mkdir -p "$stage/usr/lib/locale" && cp -a "$d/usr/lib/locale/C.utf8" "$stage/usr/lib/locale/"
   # (The zones alone: not the tables, the compiled source or the leap-second lists, which glibc does not read, nor
   # localtime, a link to /etc/localtime, which is OSSys's to have or not.)
@@ -187,6 +200,20 @@ while read -r name version deb sha source sversion dsc; do
   fi
 done < "$here/packages.lock"
 { echo; echo "Of these, only the manual pages are here (OSSys has programs of its own for most of them):"; echo "$manual_only" | fold -s -w 116 | sed 's/^ *//'; } >> "$work/PACKAGES"
+[ -z "$other_suite" ] || { echo; echo "From another suite of the same snapshot, and run against this root's libraries:$other_suite"; } >> "$work/PACKAGES"
+# gdb starts the program it debugs directly: through a shell it would start OSSys's own, which Blink's ptrace cannot
+# follow (ADR 0140); and it is told there are no hardware watchpoints (Blink's ptrace keeps the debug registers as
+# words and refuses to enable one), so that `watch` steps the program instead.
+if [ -x "$stage/usr/bin/gdb" ]; then
+  mkdir -p "$stage/etc/gdb"
+  cat > "$stage/etc/gdb/gdbinit" <<'CONF'
+# gdb on OSSys: the program is started directly, not through a shell (the shell would be OSSys's own, which is not
+# a Linux program and cannot be traced).
+set startup-with-shell off
+# No hardware watchpoints or breakpoints: watch works by stepping the program.
+set can-use-hw-watchpoints 0
+CONF
+fi
 # cc, as gcc's maintainer script would make it (update-alternatives).
 ln -s gcc "$stage/usr/bin/cc"
 
