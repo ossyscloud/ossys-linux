@@ -4,8 +4,8 @@
    a holder of the segment's lock that never gives it up (xshmhold, an OSSys program): the server gives up on the
    request with BadShmSeg and carries on (a second request given up on at once), and puts again once it is gone; and
    a child spinning on the segment stopped by SIGSTOP: it gives the lock up, so the request is served. (A stop by
-   SIGTSTP is toolchains/ports/blink/test/shmrun.c's: a child of a dynamically linked Linux program is not stopped by
-   it at all, a gap of its own.) Last the whole image
+   SIGTSTP is toolchains/ports/blink/test/shmrun.c's; that a child is stopped by SIGTSTP at all is linux.test.ts's.) A forked child with a connection of its own reads the window into the segment it
+   inherited. Last the whole image
    again, which the test reads from the window's surface; prints a line a step and waits.
    With the argument "time", the frames a second of XPutImage and XShmPutImage of a 1024x768 image, alternately. */
 #include <X11/Xlib.h>
@@ -179,6 +179,28 @@ int main(int argc, char **argv) {
   XShmPutImage(d, win, gc, im, 0, 0, 0, 0, W, H, False);
   XSync(d, False);
   printf("once it is gone: %s\n", last_error ? "refused" : "served");
+  /* A forked child with a connection of its own, which makes no System V call itself: the server finds the segment
+     it inherited attached, by the child's pid, and reads the window into it. */
+  {
+    pid_t pid = fork();
+    if (!pid) {
+      Display *d2 = XOpenDisplay(0);
+      XShmSegmentInfo c = b;
+      XImage *im2 = d2 ? XShmCreateImage(d2, DefaultVisual(d2, s), depth, ZPixmap, b.shmaddr, &c, W, H) : 0;
+      if (!im2) _exit(1);
+      last_error = matched = 0;
+      memset(b.shmaddr, 0, im2->bytes_per_line * H);
+      XShmAttach(d2, &c);
+      XSync(d2, False);
+      int refused = last_error;
+      if (!refused) XShmGetImage(d2, win, im2, 0, 0, AllPlanes);
+      for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x) matched += (XGetPixel(im2, x, y) & 0xffffff) == pattern(x, y);
+      printf("a forked child, the segment it inherited: %s, %d of %d pixels\n", refused ? "refused" : "attached", matched, W * H);
+      _exit(0);
+    }
+    waitpid(pid, &status, 0);
+  }
   /* A child spinning on the segment (its run keeps the lock) stopped by SIGSTOP: OSSys's kernel applies a stop at the
      process's next system call, before which Blink ends its run, so the lock is given up and the request served. */
   {

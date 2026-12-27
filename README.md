@@ -273,11 +273,14 @@ program, and a C++ one with iostream, an exception and threads) and as someone
 outside it (the plain line; a static program runs as before); a Linux program
 held to the reach (no file, program, process or socket outside it); the root's
 programs (`man ls`, htop in a pseudo-terminal, gcc compiling and running a C
-program); and an Xlib and Xft client (`tests/xclient.c`) built by the root's
-gcc and run against Xossys in a stack with the Wimp, its window's pixels read
-back, then its text copied to the desktop's clipboard and the desktop's text
-pasted back. From a base
-checkout, after `pnpm ports linux-root` and `pnpm image`:
+program); a Linux program's child stopped by SIGTSTP, sent by `kill` and by
+Ctrl-Z in a terminal, and one that blocks it stopped when it unblocks it; an
+Xlib and Xft client (`tests/xclient.c`) built by the root's gcc and run
+against Xossys in a stack with the Wimp, its window's pixels read back, then
+its text copied to the desktop's clipboard and the desktop's text pasted
+back; and MIT-SHM (`tests/xshm.c`), a forked child with a connection of its
+own reading the window into the segment it inherited among its steps. From a
+base checkout, after `pnpm ports linux-root` and `pnpm image`:
 
     pnpm components check ossys-linux
 

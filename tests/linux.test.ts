@@ -181,7 +181,7 @@ const inRoot = (dir: string, script: string, timeout = 300_000): Promise<{ code:
       { timeout }, (e, stdout, stderr) => done({ code: e ? (typeof e.code === "number" ? e.code : -1) : 0, text: stdout + stderr, ms: Date.now() - t }));
   });
 
-// (A program in a pseudo-terminal, given q once it has drawn what `until` names: what it wrote, and how it ended.)
+// (A program in a pseudo-terminal, given q (or $KEY) once it has drawn what `until` names: what it wrote, and how it ended.)
 const DRIVE = `import os, pty, select, sys, time
 pid, fd = pty.fork()
 if pid == 0:
@@ -195,7 +195,7 @@ while time.time() - t < 60:
         if not b: break
         out += b
     if not sent and sys.argv[1].encode() in out:
-        time.sleep(0.5); os.write(fd, b"q"); sent = True
+        time.sleep(0.5); os.write(fd, os.environ.get("KEY", "q").encode()); sent = True
 print("drew" if sent else "did not draw", "ended", os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
 `;
 
@@ -217,6 +217,69 @@ int main(void) {
 }
 `;
 
+// Is a child stopped by SIGTSTP? A child made by glibc's fork (which blocks every signal for a moment), a program that
+// child starts, and a child that has the signal blocked, which stops once it unblocks it; a line each. With "tty", a
+// child in the terminal's foreground group with its parent, which ignores the signal: 0 if the terminal's stops it.
+const STOP = `#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+static int stopped(pid_t pid, int ms) {
+  for (int st, i = 0; i < ms / 20; i++) {
+    if (waitpid(pid, &st, WNOHANG | WUNTRACED) == pid) return WIFSTOPPED(st) ? WSTOPSIG(st) : -1;
+    usleep(20000);
+  }
+  return 0;
+}
+static int one(const char *self, int mode) {
+  int p[2], q[2], s = 0, st;
+  char c, fd[12];
+  sigset_t tstp;
+  if (pipe(p) || pipe(q)) return 0;
+  sigemptyset(&tstp), sigaddset(&tstp, SIGTSTP);
+  pid_t pid = fork();
+  if (!pid) {
+    if (mode != 't') setpgid(0, 0);
+    if (mode == 'b') sigprocmask(SIG_BLOCK, &tstp, 0);
+    if (mode == 'e') snprintf(fd, sizeof fd, "%d", p[1]), execl(self, self, "idle", fd, (char *)0);
+    if (write(p[1], "r", 1) && mode == 'b' && read(q[0], &c, 1)) sigprocmask(SIG_UNBLOCK, &tstp, 0);
+    for (;;) pause();
+  }
+  if (read(p[0], &c, 1) && mode == 't') {
+    signal(SIGTSTP, SIG_IGN);
+    puts("ready");
+    s = stopped(pid, 20000);
+  } else {
+    usleep(100000);
+    kill(pid, SIGTSTP);
+    if (mode == 'b') printf("blocked: %s, ", stopped(pid, 500) ? "stopped" : "not stopped"), s = write(q[1], "u", 1);
+    s = stopped(pid, 5000);
+    printf("%s: %s", mode == 'f' ? "a child" : mode == 'e' ? "a program it starts" : "unblocked", s == SIGTSTP ? "stopped by SIGTSTP" : "not stopped");
+    kill(pid, SIGCONT);
+    int cont = 0;
+    for (int i = 0; s == SIGTSTP && !cont && i < 250; i++) {
+      if (!(cont = waitpid(pid, &st, WNOHANG | WCONTINUED) == pid && WIFCONTINUED(st))) usleep(20000);
+    }
+    puts(cont ? ", continued" : "");
+  }
+  kill(pid, SIGKILL);
+  waitpid(pid, &st, 0);
+  close(p[0]), close(p[1]), close(q[0]), close(q[1]);
+  return s == SIGTSTP;
+}
+int main(int argc, char **argv) {
+  setvbuf(stdout, 0, _IOLBF, 0);
+  if (argc > 2 && !strcmp(argv[1], "idle")) {
+    if (write(atoi(argv[2]), "r", 1)) for (;;) pause();
+  }
+  if (argc > 1) return !one(argv[0], 't');
+  for (const char *m = "feb"; *m; m++) one(argv[0], *m);
+  return 0;
+}
+`;
+
 describe.skipIf(!inImage)("the programs in the root", () => {
   let dir = "";
   beforeAll(() => {
@@ -224,6 +287,7 @@ describe.skipIf(!inImage)("the programs in the root", () => {
     writeFileSync(join(dir, "hello.c"), '#include <stdio.h>\nint main(void) { printf("hello from gcc %d\\n", __GNUC__); return 0; }\n');
     writeFileSync(join(dir, "drive.py"), DRIVE);
     writeFileSync(join(dir, "xaw.c"), XAW);
+    writeFileSync(join(dir, "stop.c"), STOP);
   });
   afterAll(() => { if (dir) rmSync(dir, { recursive: true, force: true }); });
 
@@ -231,6 +295,14 @@ describe.skipIf(!inImage)("the programs in the root", () => {
     const man = await inRoot(dir, "man ls | head -n 4");
     expect(man.text).toMatch(/^LS\(1\) +User Commands +LS\(1\)\n\nNAME\n +ls - list directory contents\n$/);
     expect(await inRoot(dir, "/bin/python drive.py 'Load average' /usr/systems/linux/usr/bin/htop")).toMatchObject({ code: 0, text: "drew ended 0\n" });
+  }, 300_000);
+
+  // (Blink kept SIGTSTP blocked on the host once a guest had blocked it, as glibc's fork does: no child was stopped.)
+  it("stops a Linux program's child by SIGTSTP, by kill and by Ctrl-Z in a terminal; one that blocks it stops when it unblocks it", async () => {
+    // (In the terminal: bash with job control, staying as the job's parent, or the job's group would be an orphan, which no SIGTSTP stops.)
+    const r = await inRoot(dir, "gcc -O1 -o stop stop.c && ./stop && KEY=$'\\x1a' /bin/python drive.py ready /bin/bash -c 'set -m; ./stop tty; exit $?'");
+    expect(r).toMatchObject({ code: 0, text: ["a child: stopped by SIGTSTP, continued", "a program it starts: stopped by SIGTSTP, continued",
+      "blocked: not stopped, unblocked: stopped by SIGTSTP, continued", "drew ended 0", ""].join("\n") });
   }, 300_000);
 
   it("finds Linux's programs by name for a member of the group linux, after OSSys's own (cc is OSSys's compiler)", async () => {
@@ -363,7 +435,7 @@ s.host.type("/usr/bin/xstart /usr/bin/blink /tmp/xshm\r");
       const said = s.host.output();
       for (const line of ["MIT-SHM 1.1, shared pixmaps no", "put, completion for segment a", `got back: ${256 * 192} of ${256 * 192} pixels`, "part: ok",
         "shared pixmap: BadImplementation", "a holder that keeps the lock (held): BadShmSeg after half a second, again BadShmSeg at once", "once it is gone: served",
-        "a holder stopped by SIGSTOP: served"]) expect(said, said).toContain(`${line}\n`);
+        `a forked child, the segment it inherited: attached, ${256 * 192} of ${256 * 192} pixels`, "a holder stopped by SIGSTOP: served"]) expect(said, said).toContain(`${line}\n`);
       const open = s.host.displayed.findLast((c) => c.type === "window-open" && (c as { title?: string }).title === "linux-xshm") as { id: number } | undefined;
       expect(open, "a desktop window for the X window").toBeDefined();
       let pixel: (x: number, y: number) => number = () => -1;
