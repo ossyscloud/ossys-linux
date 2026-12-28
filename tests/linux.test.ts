@@ -283,8 +283,9 @@ int main(int argc, char **argv) {
 // What strace is given: a program that writes, and a child it forks that writes and ends with 3.
 const TRACED = `#include <sys/wait.h>
 #include <unistd.h>
-int main(void) {
+int main(int argc, char **argv) {
   int st;
+  if (argc > 1) return sleep(3) != 0;
   if (write(1, "hello\\n", 6) != 6) return 1;
   pid_t pid = fork();
   if (!pid) _exit(write(1, "child\\n", 6) == 6 ? 3 : 1);
@@ -343,6 +344,11 @@ describe.skipIf(!inImage)("the programs in the root", () => {
     expect(r.text).toMatch(new RegExp(`^${child} +\\+\\+\\+ exited with 3 \\+\\+\\+$`, "m"));
     expect(r.text).toMatch(new RegExp(`^${parent} +\\+\\+\\+ exited with 0 \\+\\+\\+$`, "m"));
     expect(r.text).toMatch(/^\S*strace: attach: ptrace\(PTRACE_ATTACH, \d+\): Function not implemented$/m);
+    // A stranger is refused (stranger.c, a program of OSSys's own, while a tracee waits in its system call): the table is
+    // not found by a name it can say, so it finds no tracee and commands none, and the trace runs to its end.
+    execFileSync(new URL("toolchains/musl/ossys-cc", root).pathname, ["-O2", "-I", new URL("packages/c/include", root).pathname, "-o", join(dir, "stranger"), new URL("stranger.c", import.meta.url).pathname]);
+    const s = await inRoot(dir, "strace -e trace=none -o held.txt ./traced wait & sleep 1.5; ./stranger; wait; cat held.txt");
+    expect(s.text).toBe("stranger: 0 tracees\n+++ exited with 0 +++\n");
   }, 300_000);
 
   // (A breakpoint is an int3 the traced program writes into its own code; a step is one instruction of the interpreter.)
