@@ -1998,7 +1998,21 @@ static void ldcache(void) {
 /* ---- The commands -------------------------------------------------------------------------------------------- */
 
 static int shadowed_said;
-/* After an install: which of the new programs OSSys has its own of (first on PATH), and the line for PATH. */
+/* Whether the user confines Linux programs (Configure > System), as blink finds it ("blink -c"). */
+static int confined(void) {
+  char *args[] = { "blink", "-c", NULL };
+  int status;
+  pid_t pid;
+  fflush(stdout);
+  if (posix_spawn(&pid, "/usr/bin/blink", NULL, NULL, args, environ)) return 0;
+  while (waitpid(pid, &status, 0) == -1) if (errno != EINTR) return 0;
+  return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+/* After an install: which of the new programs OSSys has its own of (first on PATH), and how the rest are run by name: by
+   a line for PATH, but not where the user confines Linux programs. There a script of Debian's found on PATH would run
+   under OSSys's own sh or perl, not through blink, and so not confined; bash runs a name it finds nowhere on PATH from
+   ~/linux through blink instead (command_not_found_handle in /etc/bash.bashrc; ADR 0169). */
 static void about_programs(list *paths) {
   const char *path = getenv("PATH");
   char *mine = fmt("%s/usr/bin", root);
@@ -2017,7 +2031,11 @@ static void about_programs(list *paths) {
       free(own);
     }
   }
-  if (any && (!path || !strstr(path, mine)))
+  int on = path && strstr(path, mine);
+  if (any && confined()) {
+    if (on) say("%s is on your PATH: take it out of ~/.bashrc, as the scripts found there are not confined", mine);
+    printf("At a bash prompt these run by name, confined (a program of OSSys's own of the same name comes first).\n");
+  } else if (any && !on)
     printf("To run these by name, add this line to ~/.bashrc (and start a new shell):\n"
            "  export PATH=\"$PATH:$HOME/linux/usr/bin:$HOME/linux/usr/games\"\n");
   free(mine);

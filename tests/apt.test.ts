@@ -147,10 +147,10 @@ int main(void) { fputs(hello(), stdout); return 0; }
 describe.skipIf(!built || !have("gcc"))("apt, against an archive made here", () => {
   let dir = "", count = 0;
   // What the script printed: its output, its errors, and both (output first).
-  const run = (script: string, img?: string): Promise<{ code: number; out: string; err: string; text: string }> =>
+  const run = (script: string, img?: string, confine = true): Promise<{ code: number; out: string; err: string; text: string }> =>
     new Promise((done) => {
       const env = "export HOME=/tmp/w/home OSSYS_APT_ARCHIVE=/tmp/w/archive OSSYS_APT_KEY=/tmp/w/key.asc PATH=/tmp/w/bin:$PATH;";
-      execFile("node", [main, "run", "--no-cache", "--option", "personalities.confined=linux-x86_64", ...(img ? ["--image", img] : []), "--mount", `${dir}:/tmp/w`, "/bin/sh", "-c", env + script], { timeout: 180_000 }, (e, stdout, stderr) =>
+      execFile("node", [main, "run", "--no-cache", ...(confine ? ["--option", "personalities.confined=linux-x86_64"] : []), ...(img ? ["--image", img] : []), "--mount", `${dir}:/tmp/w`, "/bin/sh", "-c", env + script], { timeout: 180_000 }, (e, stdout, stderr) =>
         done({ code: e ? (typeof e.code === "number" ? e.code : -1) : 0, out: stdout, err: stderr, text: stdout + stderr }));
     });
   const linux = (p: string) => join(dir, "home/linux", p);
@@ -250,7 +250,12 @@ describe.skipIf(!built || !have("gcc"))("apt, against an archive made here", () 
     expect(r.out).toContain("hello/trixie 2:1.0-1 amd64 [installed]\n");
     expect(r.out).toContain("hello-data/trixie 1.0-1 amd64 [installed,automatic]\n");
     expect(r.text).toContain("libc6 is in Linux's system files already.");
-    expect(r.text).toContain("export PATH=\"$PATH:$HOME/linux/usr/bin:$HOME/linux/usr/games\"");
+    // Confined, no directory of scripts for PATH (ADR 0169); otherwise the line for it, as ever.
+    expect(r.text).toContain("these run by name, confined");
+    expect(r.text).not.toContain("export PATH");
+    const free = await run("export HOME=/tmp/w/home2; apt install -y hello", undefined, false);
+    expect(free.text).toContain("export PATH=\"$PATH:$HOME/linux/usr/bin:$HOME/linux/usr/games\"");
+    expect(free.text).not.toContain("confined");
     // the links: kept relative inside the root; the alternative's link made, not by running the postinst
     expect(readlinkSync(linux("usr/lib/x86_64-linux-gnu/libhello.so.1"))).toBe("libhello.so.1.0");
     expect(readlinkSync(linux("usr/share/doc/hello"))).toBe("hello-data");

@@ -158,6 +158,16 @@ describe.skipIf(!inImage || !have("gcc") || !have("g++"))("x86-64 programs linke
     expect(r.text).toMatch(/^r \/etc\/motd -2\nr \/apps\/Utilities -2\nw \/home\/!Boot\/Boot\.json -30\nw \/home\/mine 0\nr \/usr\/systems\/linux\/etc\/ld\.so\.cache 0\nx \/tmp\/x86\/native 113\nk [2-9]\d* -3\nc \/tmp\/n\.sock -111\nbash reads\n$/);
   }, 120_000);
 
+  it("has a home of its own, ~/linux/home, where confined, and the user's as ever where not; bash runs a script in ~/linux by name only there (ADR 0169)", async () => {
+    // (Not confined: HOME, the dot-names there and an unknown name are as they were before any of it, and nothing is made.)
+    const script = `mkdir -p ~/linux/usr/bin; printf '#!/bin/sh\necho "script $1"; cat /etc/motd >/dev/null 2>&1 && echo reaches motd; exit 3\n' > ~/linux/usr/bin/debscript; chmod 755 ~/linux/usr/bin/debscript
+      /tmp/x86/probe 's:echo $HOME; echo x > ~/.proberc && echo written' w:/home/.toprc; ls -d ~/linux/home ~/.proberc 2>/dev/null
+      printf 'debscript one; echo status $?\nnosuchname; echo status $?\nexit\n' | bash -i 2>&1 | grep -Ev '^bash-|job control|process group|^exit'; echo done`;
+    const s = "s echo $HOME; echo x > ~/.proberc && echo written 0";
+    expect((await run(["/bin/bash", "-c", script])).text.split("\n").filter(Boolean)).toEqual(["/home/linux/home", "written", s, "w /home/.toprc -30", "/home/linux/home", "script one", "status 3", "bash: nosuchname: command not found", "status 127", "done"]);
+    expect((await run(["/bin/bash", "-c", script], undefined, false)).text.split("\n").filter(Boolean)).toEqual(["/home", "written", s, "w /home/.toprc 0", "/home/.proberc", "bash: debscript: command not found", "status 127", "bash: nosuchname: command not found", "status 127", "done"]);
+  }, 180_000);
+
   it("starts OSSys's own programs in /bin and /usr/bin, which are held to the same reach as the Linux program that started them", async () => {
     // (A Linux program's shell commands: OSSys's sh, sed, cat, ls, env and kill, each started confined as linux-x86_64. They
     // see what the Linux program sees and no more: not /etc/motd or /apps, not the bash outside, not a program elsewhere.

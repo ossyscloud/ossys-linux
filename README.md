@@ -100,10 +100,8 @@ Env 1.1.8 again, after Env 1.1.7 left it off for a day). That matters for `cc`:
 OSSys has its own, `/usr/bin/cc` and `c++`, which are its compiler (the clang the
 llvm port installs), so CMake, make and `cc file.c` find that one, never
 Debian's gcc, which is here as `gcc` and `g++` alone. man needs the directory on
-`PATH`, as it runs groff's `nroff` by name. With apt, add its line to
-`~/.bashrc`:
-
-    export PATH="$PATH:$HOME/linux/usr/bin"
+`PATH`, as it runs groff's `nroff` by name. Those apt installs are run by name
+as "apt" below says.
 
 Linux programs may start OSSys's own programs in `/bin` and `/usr/bin` (a
 script's `sed`), which run held to the same reach as the Linux program.
@@ -134,21 +132,30 @@ Confined, Blink and every Linux program under it are held
 by OSSys's kernel and FileSwitch to what the personality's manifest
 (`/usr/lib/personalities/linux-x86_64.json`, the base's) names, whatever the
 program, or Blink, does. They see `/home` and `/tmp` (read and write; but
-`/home/!Boot`, the Filer's start-up files and the Choices, read-only, and its
-suspended sessions and Recovery not at all: FileSwitch's rule for every confined
-personality, by any spelling, ADR 0108),
+read-only `/home/!Boot`, any application's `!Boot`, and every name in `/home` that
+begins with a dot, and the suspended sessions and Recovery in `/home/!Boot` not
+at all: FileSwitch's rules for every confined personality, by any spelling, ADR
+0108 and 0169),
 `/usr/systems/linux`, `/proc`, the devices and pseudo-terminals, and of
 OSSys's own files only the users, the name service's configuration, fonts,
 X's locale tables and terminfo: nothing else of OSSys's tree, so in the order
 above blink finds the rest in `~/linux` and `/usr/systems/linux`. Folders
 mounted elsewhere than under `/home` or `/tmp` are not there for them. They
-start only Linux programs and OSSys's `sh` and `bash` (for scripts, run
-confined alike), so a script's other commands must be Debian's, installed
-with apt. They reach the network, one another's sockets and the X display
+start Linux programs and OSSys's own in `/bin` and `/usr/bin`, which run
+confined alike. They reach the network, one another's sockets and the X display
 (`/tmp/.X11-unix`, Xossys's listener alone), not other programs' sockets or
-loopback services, and see and signal only their own tree (each start of a
-Linux program is one): in `/proc` only its processes, in `/dev/pts` only the
-terminals it made or its session took. Xossys knows their connections as
+loopback services, TCP or UDP, and see and signal only their own tree (each
+start of a Linux program is one): in `/proc` only its processes and not the
+kernel's log, in `/dev/pts` only the terminals it made or its session took. In a
+terminal they share with your shell they are given the keyboard by it, and
+cannot take it or signal its jobs.
+
+Their `HOME` is `/home/linux/home`, not `/home`: Blink makes it the first time a
+confined program starts and sets it, so that they may keep settings in
+dot-files. Settings such programs made in `/home` before are not moved, as
+nothing tells whose a dot-file there is: copy what you want to keep. A program
+that takes its home from `/etc/passwd` rather than `HOME` still finds `/home`,
+and cannot write its dot-files there. Not confined, `HOME` is `/home` as ever. Xossys knows their connections as
 confined and refuses them XTEST and synthetic key, button and motion events to
 windows not their own; they can still read other clients' windows. They read
 and set the desktop's clipboard, as any OSSys program does, through X's
@@ -156,9 +163,10 @@ CLIPBOARD and PRIMARY: a right the personality's manifest declares
 (`"clipboard": true` in its reach), which Xossys honours for a confined
 client only where the manifest declares it. A static program still runs for anyone,
 held to the same reach. The confinement runs Linux programs apart from the
-rest of the system; it does not keep them from your files: all of `/home` but
-`!Boot` is theirs to read and write, as the owner decided on 24 Dec 2026.
-`docs/emulation.md` in the documentation and ADR 0098.
+rest of the system; it does not keep them from your files: `/home`, but for
+the names above, is theirs to read and write, as the owner decided on 24 Dec
+2026, they read those names too, and they have the network and `/tmp`.
+`docs/emulation.md` in the documentation, ADR 0098 and ADR 0169.
 
 ## strace: a Linux program's system calls
 
@@ -257,6 +265,14 @@ To run installed programs by name, add to `~/.bashrc`:
     export PATH="$PATH:$HOME/linux/usr/bin:$HOME/linux/usr/games"
 
 (OSSys's own programs of the same name come first; apt says which.)
+
+Where you confine Linux programs, do not: a script found on `PATH` is started by
+OSSys's own `sh`, `perl` or `python`, so it is not confined. There an interactive
+bash runs a name it finds nowhere on `PATH` from `~/linux/usr/bin`, `usr/games`
+or `usr/sbin` through Blink, scripts too, and confined
+(`command_not_found_handle` in `/etc/bash.bashrc`), and apt says so in place of
+the line above. Elsewhere than at a bash prompt, name it to Blink:
+`blink ~/linux/usr/bin/prog`.
 
 - **Trust.** `InRelease` is checked against Debian's archive key for trixie,
   compiled in (`ports/apt/debian-archive-key-13.asc`); its `Date` must not be
