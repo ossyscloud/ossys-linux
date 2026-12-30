@@ -10,7 +10,7 @@
 // pseudo-terminal, gcc compiling and linking a C program, strace of a Linux program and of a child it forks, gdb stepping through one; and an Xlib and Xft client built by the root's own gcc,
 // run in a whole stack with the Wimp against Xossys (xstart), its window's pixels read back as the page would show them.
 import { execFile, execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -473,6 +473,49 @@ describe.skipIf(!inImage || !existsSync(new URL("usr/bin/Xossys", x11)))("an X c
     } finally { stop(); }
   }, 240_000);
 
+  // Another program's window (ADR 0116, the note of 30 Dec 2026): xothers.c, once a program of OSSys's own and once a
+  // confined Linux one, which tries what an X client can do to another's window, then gives it what it copied.
+  it("may not read, write, draw on, move, hide, end or listen to another program's window when confined, nor set the X resources; what it copies is pasted there", async () => {
+    copyFileSync(new URL("xothers.c", import.meta.url), join(dir, "xothers.c"));
+    const r = await inRoot(dir, "gcc -O1 -o xothers xothers.c -l:libX11.so.6");
+    if (r.code !== 0) throw new Error(r.text);
+    writeFileSync(join(dir, "both"), "#!/bin/sh\n/tmp/victim victim &\nread go\nexec /usr/bin/blink /tmp/xothers\n", { mode: 0o755 });
+    const dev = new URL(".cache/ports/dev/", root).pathname;
+    execFileSync(new URL("toolchains/musl/ossys-cc", root).pathname, ["-O1", "-I", `${dev}include`, "-o", join(dir, "victim"), join(dir, "xothers.c"), "-L", `${dev}lib`, "-lX11", "-lxcb", "-lXau"]);
+    const lib = (n: string) => new URL(`usr/lib/x86_64-linux-gnu/${n}`, `file://${staged}`);
+    const s = await bootStack({
+      ...systemFiles(), ...filesOf(new URL("usr/", x11), "usr"),
+      "usr/bin/blink": new URL("usr/bin/blink", out), "usr/lib/personalities/linux-x86_64.json": new URL("usr/lib/personalities/linux-x86_64.json", out),
+      "usr/systems/linux/lib64/ld-linux-x86-64.so.2": new URL("lib64/ld-linux-x86-64.so.2", `file://${staged}`),
+      "usr/systems/linux/etc/ld.so.cache": new URL("etc/ld.so.cache", `file://${staged}`),
+      ...Object.fromEntries(XLIBS.map((n) => [`usr/systems/linux/usr/lib/x86_64-linux-gnu/${n}`, lib(n)])),
+      "tmp/xothers": new URL(`file://${dir}/xothers`), "tmp/victim": new URL(`file://${dir}/victim`), "tmp/both": new URL(`file://${dir}/both`),
+    }, {}, { mounts: "/=memfs /dev=devfs /proc=procfs" });
+    stacks.push(s);
+    await s.root.createDirAtAsync("run", 0o755); // (xstart's, as every system has)
+    s.host.display.options = [...(s.host.display.options ?? []), ["personalities.confined", "linux-x86_64"]];
+    const loaded = await s.kernel.load("wimp");
+    if (!loaded.ok) throw new Error(`could not load the Wimp: ${loaded.error}`);
+    const stop = page(s);
+    try {
+      s.host.type("/usr/bin/xstart /tmp/both\r");
+      await wait(() => s.host.output().includes("victim: here"), "the victim did not start", s, 60_000);
+      // (The user holds Shift in the victim's window.)
+      const its = s.host.displayed.findLast((c) => c.type === "window-open" && (c as { title?: string }).title === "secret title") as { id: number };
+      const input = { type: "input" as const, id: its.id, x: 0, y: 0, button: 0, buttons: 0, clicks: 0, location: 0, repeat: false, dx: 0, dy: 0, time: 0, text: "" };
+      s.host.user({ ...input, kind: "focus-in", mods: 0, code: "", key: "" });
+      s.host.user({ ...input, kind: "key-down", mods: 1, location: 1, code: "ShiftLeft", key: "Shift" });
+      s.host.type("go\r");
+      await wait(() => /victim: pasted .*\n/.test(s.host.output()), "the victim did not paste", s, 60_000);
+      const said = s.host.output();
+      const came = Object.fromEntries([...said.matchAll(/^(.+): (yes|no)$/gm)].map((m) => [m[1], m[2]]));
+      expect(came).toEqual({ "its place": "yes", "its title read": "no", "its title set": "no", "drawn on": "no", "its picture used": "no", "resized": "no", "every window hidden": "no",
+        "the X resources set": "no", "the settings' manager": "no", "its drawing heard": "no", "Shift seen": "no", "ended": "no", "the clipboard taken": "yes" });
+      expect(said).not.toMatch(/victim: sent|the answer refused/);
+      expect(said).toContain('victim: pasted "from Linux"; title "secret title", shown, 200x100, painted 0000ff, resources "as it was"\n');
+    } finally { stop(); }
+  }, 240_000);
+
   // MIT-SHM (ADR 0137): xshm.c, a Linux program (not confined, as by default), against Xossys started by xstart. The
   // X service's manifest grants the server what makes the kernel record its program; here there is no Services module.
   it("draws by MIT-SHM from a System V segment and reads back by it; refuses shared pixmaps; gives up on a client that keeps the lock and carries on", async () => {
@@ -503,7 +546,8 @@ s.host.type("/usr/bin/xstart /usr/bin/blink /tmp/xshm\r");
       const said = s.host.output();
       for (const line of ["MIT-SHM 1.1, shared pixmaps no", "put, completion for segment a", `got back: ${256 * 192} of ${256 * 192} pixels`, "part: ok",
         "shared pixmap: BadImplementation", "a holder that keeps the lock (held): BadShmSeg after half a second, again BadShmSeg at once", "once it is gone: served",
-        `a forked child, the segment it inherited: attached, ${256 * 192} of ${256 * 192} pixels`, "a holder stopped by SIGSTOP: served"]) expect(said, said).toContain(`${line}\n`);
+        `a forked child, the segment it inherited: attached, ${256 * 192} of ${256 * 192} pixels`]) expect(said, said).toContain(`${line}\n`);
+      expect(said).toMatch(/^a holder stopped by SIGSTOP(, once continued)?: served\r?$/m); // (Which of the two: xshm.c.)
       const open = s.host.displayed.findLast((c) => c.type === "window-open" && (c as { title?: string }).title === "linux-xshm") as { id: number } | undefined;
       expect(open, "a desktop window for the X window").toBeDefined();
       let pixel: (x: number, y: number) => number = () => -1;

@@ -201,8 +201,10 @@ int main(int argc, char **argv) {
     }
     waitpid(pid, &status, 0);
   }
-  /* A child spinning on the segment (its run keeps the lock) stopped by SIGSTOP: OSSys's kernel applies a stop at the
-     process's next system call, before which Blink ends its run, so the lock is given up and the request served. */
+  /* A child spinning on the segment (its run keeps the lock) stopped by SIGSTOP. Mostly Blink ends the run before the
+     system call at which the kernel holds the process. But the server's request to give the lock up is a real-time
+     signal, taken by a system call: if that comes first (4 times in 40, 30 Dec 2026), the lock is kept until the
+     process is continued (blink/src/shm.c, "Stopping"). The server then refuses after its half second and carries on. */
   {
     pid_t pid = spinner(flag);
     kill(pid, SIGSTOP);
@@ -210,10 +212,18 @@ int main(int argc, char **argv) {
     last_error = 0;
     XShmPutImage(d, win, gc, im, 0, 0, 0, 0, W, H, False);
     XSync(d, False);
+    int kept = last_error == err + BadShmSeg;
+    if (kept) {
+      kill(pid, SIGCONT);
+      usleep(300000);
+      last_error = 0;
+      XShmPutImage(d, win, gc, im, 0, 0, 0, 0, W, H, False);
+      XSync(d, False);
+    }
     kill(pid, SIGKILL);
     kill(pid, SIGCONT);
     waitpid(pid, &status, 0);
-    printf("a holder stopped by SIGSTOP: %s\n", last_error ? "refused" : "served");
+    printf("a holder stopped by SIGSTOP%s: %s\n", kept ? ", once continued" : "", last_error ? "refused" : "served");
   }
   /* The whole image again (the spinners wrote over its first words): what the test reads. */
   for (int y = 0; y < 2; ++y)
