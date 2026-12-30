@@ -269,6 +269,11 @@ describe.skipIf(!built || !have("gcc"))("apt, against an archive made here", () 
     expect(list).toEqual(expect.arrayContaining(["usr/bin/debhello", "usr/bin/debhi"]));
   }, 180_000);
 
+  it("installs links into a /home in memory, marked as a confined program's (ADR 0180), that work confined and for the user", async () => {
+    const r = await run("export HOME=/home/m; mkdir -p $HOME; PATH=$PATH:$HOME/linux/usr/bin; { apt update; apt install -y hello odd; } >/dev/null 2>&1; cd $HOME/linux/usr; debhi; ls -l bin | grep -c rwt; readlink bin/debhi lib/x86_64-linux-gnu/libhello.so.1 share/odd/libc share/odd/abs; cp -a bin b2 && readlink b2/debhi; head -1 share/odd/abs; apt remove -y hello >/dev/null 2>&1; ls bin");
+    expect(r.out).toBe("hello from a Debian package\n1\ndebhello\nlibhello.so.1.0\n/usr/systems/linux/usr/lib/x86_64-linux-gnu/libc.so.6\n../../bin/su-like\ndebhello\n#!/bin/sh\nsu-again\nsu-like\n");
+  }, 180_000);
+
   it("unpacks nothing outside the root, no setuid, no devices; links out are left out", async () => {
     const r = await run("apt install -y evil; echo $?; apt install -y evil-abs; echo $?; apt install -y odd; echo $?");
     expect(r.text).toContain("evil: ./usr/share/evil/../../../../escaped leads out of the root: refused");
