@@ -431,6 +431,7 @@ describe.skipIf(!inImage || !existsSync(new URL("usr/bin/Xossys", x11)))("an X c
     };
     const s = await bootStack(files, {}, { mounts: "/=memfs /dev=devfs /proc=procfs" });
     stacks.push(s);
+    await s.root.createDirAtAsync("run", 0o755); // (xstart's, as every system has)
     // (Xossys's guard is for a confined client: the user chose to confine Linux programs, ADR 0138.)
     s.host.display.options = [...(s.host.display.options ?? []), ["personalities.confined", "linux-x86_64"]];
     const loaded = await s.kernel.load("wimp");
@@ -491,6 +492,7 @@ describe.skipIf(!inImage || !existsSync(new URL("usr/bin/Xossys", x11)))("an X c
     };
     const s = await bootStack(files, {}, { mounts: "/=memfs /dev=devfs /proc=procfs" });
     stacks.push(s);
+    await s.root.createDirAtAsync("run", 0o755); // (xstart's, as every system has)
     s.kernel.grant("/usr/bin/Xossys", "ossys:sync/regions");
     const loaded = await s.kernel.load("wimp");
     if (!loaded.ok) throw new Error(`could not load the Wimp: ${loaded.error}`);
